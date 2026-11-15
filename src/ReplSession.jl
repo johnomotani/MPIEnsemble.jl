@@ -50,17 +50,22 @@ const SIGNAL_NAMES = Dict(1 => "SIGHUP", 2 => "SIGINT", 3 => "SIGQUIT", 4 => "SI
     15 => "SIGTERM")
 
 """
-    describe_exit(info::ExitInfo) -> String
+    describe_exit(info::ExitInfo; rank = false) -> String
 
-A sentence saying how the Julia process ended, such as `Julia exited with code 0` or
-`Julia was killed by signal 9 (SIGKILL)`.
+A sentence saying how the process of a session ended, such as `Julia exited with code 0` or
+`Julia was killed by signal 9 (SIGKILL)`. With `rank = true` the process is the command of an MPI rank,
+which need not be Julia, and the sentence says `The command` instead.
 """
-function describe_exit(info::ExitInfo)
-    info.signal == 0 && return "Julia exited with code $(info.code)"
+function describe_exit(info::ExitInfo; rank::Bool = false)
+    subject = process_subject(rank)
+    info.signal == 0 && return "$subject exited with code $(info.code)"
     name = get(SIGNAL_NAMES, info.signal, nothing)
-    name === nothing && return "Julia was killed by signal $(info.signal)"
-    return "Julia was killed by signal $(info.signal) ($name)"
+    name === nothing && return "$subject was killed by signal $(info.signal)"
+    return "$subject was killed by signal $(info.signal) ($name)"
 end
+
+# The noun that starts the sentences of `describe_exit`. A serial REPL's process is always Julia.
+process_subject(rank::Bool) = rank ? "The command" : "Julia"
 
 """
     julia_repl_command() -> Cmd
@@ -330,7 +335,7 @@ function restart!(repl::Repl, connection::MpiLauncher.RankConnection; rows::Inte
             "restarted: its job must be shut down first")
         abandon_session!(repl)
     end
-    previous = repl.exit === nothing ? UNEXITED_DESCRIPTION : describe_exit(repl.exit)
+    previous = repl.exit === nothing ? UNEXITED_DESCRIPTION : describe_exit(repl.exit; rank = true)
     repl.source = ConnectionTransport(connection, Int(rows), Int(cols), nothing)
     repl.exit = nothing
     open_session!(repl, previous)
@@ -338,7 +343,7 @@ function restart!(repl::Repl, connection::MpiLauncher.RankConnection; rows::Inte
 end
 
 # How the log describes a rank's session that its job stopped before it reported an exit status.
-const UNEXITED_DESCRIPTION = "Julia was stopped with its MPI job, with no exit status"
+const UNEXITED_DESCRIPTION = "The command was stopped with its MPI job, with no exit status"
 
 # End an open session whose connection is closing, so that its output is logged. The reader ends once the
 # connection's socket is closed, so it is waited for. No exit status is recorded.

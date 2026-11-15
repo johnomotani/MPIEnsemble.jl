@@ -130,7 +130,7 @@ end
                 rc_type(r1, "exit()")
                 rc_wait_until(() -> RC_RS.has_ended(r1), r0, r1)
                 @test r1.exit == RC_RS.ExitInfo(0, 0)
-                @test RC_RS.describe_exit(r1.exit) == "Julia exited with code 0"
+                @test RC_RS.describe_exit(r1.exit; rank = true) == "The command exited with code 0"
                 @test !RC_RS.send!(r1, Vector{UInt8}(codeunits("1\r")))
                 @test !RC_RS.interrupt!(r1)
 
@@ -179,7 +179,7 @@ end
             try
                 rc_wait_until(() -> RC_RS.has_ended(repl), repl)
                 @test repl.exit == RC_RS.ExitInfo(7, 0)
-                @test RC_RS.describe_exit(repl.exit) == "Julia exited with code 7"
+                @test RC_RS.describe_exit(repl.exit; rank = true) == "The command exited with code 7"
                 @test occursin("bye", rc_log_text(repl))
                 @test_throws "cannot be restarted" RC_RS.restart!(repl)
             finally

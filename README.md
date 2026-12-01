@@ -177,12 +177,19 @@ count. An invalid value, such as `0` or `abc`, is an error when the window is op
 The Settings menu has a "Shortcuts..." item, which sets the keys of three actions: Select (default `F1`), Zoom
 (default `F2`) and Reset (default `F3`). Each action needs its own shortcut.
 
+In the dialog, a shortcut is set by pressing it: click a field, or use Tab to move to it, and press the key
+combination, for example `F2`, `Ctrl+A` or `Ctrl+Meta+B`. The first field has the focus when the dialog opens. A field
+with the focus shows a highlighted border. Tab and Shift+Tab move between the fields and the other controls, and
+Return, Enter and Escape keep their usual meanings. A press of a modifier key alone is ignored. Any other key that is
+not a shortcut key, such as Backspace, Delete or a punctuation key, leaves the value unchanged and shows an error in the
+dialog. The Reset button restores the value from the layer below the local one.
+
 A shortcut is a key, with optional modifiers before it. The modifiers are any set of `Ctrl`, `Alt`, `Shift` and
 `Meta`, each at most once, in any order, and `Control` is accepted for `Ctrl`. The key is `F1` to `F12`, a letter or
-a digit. The parts are joined by `+` or `-`, or a mixture of both, and names are not case-sensitive. Examples are `F2`,
-`Ctrl+A`, `Ctrl-Meta-B` and `Ctrl-Alt+Shift-Meta+F5`. A shortcut is shown and stored in the canonical Qt form, with
-the modifiers in the order `Ctrl`, `Alt`, `Shift`, `Meta`, joined by `+`, and the key in upper case: `Ctrl-Meta-b`
-becomes `Ctrl+Meta+B`. Two spellings of the same shortcut count as one, so they cannot be used for two actions.
+a digit. In a settings file, the parts may be joined by `+` or `-`, or a mixture of both, and names are not
+case-sensitive: `Ctrl-Meta-b` is read as `Ctrl+Meta+B`. A shortcut is shown and stored in the canonical Qt form, with
+the modifiers in the order `Ctrl`, `Alt`, `Shift`, `Meta`, joined by `+`, and the key in upper case. Two spellings of the
+same shortcut count as one, so they cannot be used for two actions.
 
 Settings have two layers. For each action, the value is the first of these that is set:
 

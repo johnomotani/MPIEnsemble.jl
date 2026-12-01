@@ -32,6 +32,7 @@ Controls.Dialog {
         selectRow.load(windowProps.shortcutSelect, windowProps.shortcutSelectLocal)
         zoomRow.load(windowProps.shortcutZoom, windowProps.shortcutZoomLocal)
         resetRow.load(windowProps.shortcutReset, windowProps.shortcutResetLocal)
+        selectRow.focusField()
     }
 
     function confirm() {
@@ -84,8 +85,9 @@ Controls.Dialog {
     }
 
     // One action: its label, its field, a Reset button, the box that stores the shortcut for this project only, and a
-    // note of where the current value comes from. `inheritedValue` is the value without the local layer, which Reset
-    // restores. `source` is the note that Julia gives, such as "built-in default".
+    // note of where the current value comes from. The field is read-only: while it has the keyboard focus, a key press
+    // fills it with the shortcut for that key (Julia.captureShortcut). `inheritedValue` is the value without the local
+    // layer, which Reset restores. `source` is the note that Julia gives, such as "built-in default".
     component ShortcutRow: Column {
         id: row
         required property string label
@@ -94,51 +96,26 @@ Controls.Dialog {
 
         spacing: 6
 
-        // True while the field captures a key press (see `startCapture`). The field then shows a prompt, and each key
-        // press is sent to Julia, which gives the shortcut for it (Julia.captureShortcut).
-        property bool capturing: false
-
-        // The field's text before the capture began, which is restored when the capture ends without a shortcut.
-        property string savedText: ""
-
         // Sets the field and the box from the values that Julia gives for the action.
         function load(value, isLocal) {
-            row.endCapture()
             field.text = value
             localBox.checked = isLocal
         }
 
-        // Starts a capture: the next shortcut pressed fills the field.
-        function startCapture() {
-            row.savedText = field.text
-            row.capturing = true
-            field.text = "Press a shortcut..."
+        // Gives the field the keyboard focus, so that the next key press fills it.
+        function focusField() {
             field.forceActiveFocus()
         }
 
-        // Ends a capture without changing the field, and restores the text from before it began.
-        function cancelCapture() {
-            if (!row.capturing)
-                return
-            row.endCapture()
-            field.text = row.savedText
-        }
+        property alias text: field.text
+        property alias local: localBox.checked
 
-        // Ends the capture mode only; the field's text is left as it is.
-        function endCapture() {
-            row.capturing = false
-        }
-
-        // Handles a key press in the field. Outside a capture the field edits as usual. During a capture, Backspace and
-        // Delete end the capture and edit the text, since they are typed, not captured. Any other key press goes to
-        // Julia, which returns what to do with it (see `capture_key_result` in Gui.jl).
+        // Handles a key press in the field. Tab, Shift+Tab, Return, Enter and Escape are not captured: they move the
+        // focus, confirm the dialog or close it, as they do elsewhere in the dialog. Any other key press goes to Julia,
+        // which says whether it fills the field, is ignored (a modifier key alone), or is not a shortcut key.
         function handleKey(event) {
-            if (!row.capturing) {
-                event.accepted = false
-                return
-            }
-            if (event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete) {
-                row.cancelCapture()
+            if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab || event.key === Qt.Key_Return
+                    || event.key === Qt.Key_Enter || event.key === Qt.Key_Escape) {
                 event.accepted = false
                 return
             }
@@ -148,20 +125,13 @@ Controls.Dialog {
             const tag = separator < 0 ? result : result.substring(0, separator)
             const value = separator < 0 ? "" : result.substring(separator + 1)
             if (tag === "shortcut") {
-                row.endCapture()
                 field.text = value
-                dialog.errorText = ""
-            } else if (tag === "cancel") {
-                row.cancelCapture()
                 dialog.errorText = ""
             } else if (tag === "error") {
                 dialog.errorText = row.label + ": " + value
             }
-            // "ignore" is a press of a modifier key alone: the capture goes on.
+            // "ignore" is a press of a modifier key alone: the field keeps its value.
         }
-
-        property alias text: field.text
-        property alias local: localBox.checked
 
         Row {
             spacing: 8
@@ -179,39 +149,26 @@ Controls.Dialog {
                 id: field
                 width: 150
                 height: 30
-                readOnly: row.capturing
-                color: row.capturing ? "#e0af68" : "#c0caf5"
-                selectionColor: "#3d59a1"
-                selectedTextColor: "#c0caf5"
+                readOnly: true
+                color: "#c0caf5"
                 font.pixelSize: 14
-                selectByMouse: true
                 Keys.onPressed: function (event) {
                     row.handleKey(event)
-                }
-                // Leaving the field, for example by Tab or by closing the dialog, ends the capture.
-                onActiveFocusChanged: {
-                    if (!activeFocus)
-                        row.cancelCapture()
                 }
                 background: Rectangle {
                     color: "#16161e"
                     radius: 3
-                    border.color: row.capturing ? "#e0af68" : field.activeFocus ? "#7aa2f7" : "#292e42"
+                    border.width: field.activeFocus ? 2 : 1
+                    border.color: field.activeFocus ? "#7aa2f7" : "#292e42"
                 }
             }
 
             DialogButton {
                 text: "Reset"
                 onClicked: {
-                    row.cancelCapture()
                     field.text = row.inheritedValue
                     localBox.checked = false
                 }
-            }
-
-            DialogButton {
-                text: row.capturing ? "Cancel" : "Press keys"
-                onClicked: row.capturing ? row.cancelCapture() : row.startCapture()
             }
         }
 
@@ -260,8 +217,7 @@ Controls.Dialog {
         // The forms that a shortcut can be written in (see parse_shortcut in Settings.jl).
         Text {
             width: parent.width
-            text: "Examples: F2, Ctrl+A, Ctrl-Meta-B. Type a shortcut, or press Press keys and then the shortcut;" +
-                " Backspace and Delete are typed, not captured."
+            text: "Click a field and press the shortcut, for example F2, Ctrl+A or Ctrl+Meta+B."
             wrapMode: Text.WordWrap
             color: "#a9b1d6"
             font.pixelSize: 12

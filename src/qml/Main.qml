@@ -39,39 +39,52 @@ Controls.ApplicationWindow {
         id: launchDialog
     }
 
+    // Shows and edits the keyboard shortcuts, from the Settings menu (see SettingsDialog.qml).
+    SettingsDialog {
+        id: settingsDialog
+    }
+
     Component.onCompleted: {
         if (windowProps.askLaunch)
             launchDialog.open()
     }
 
-    // Placeholder menus. Each holds one disabled item until its feature is implemented.
-    component PlaceholderMenu: Controls.Menu {
-        required property string menuTitle
-        title: menuTitle
-
+    // A menu in the dark palette.
+    component DarkMenu: Controls.Menu {
         background: Rectangle {
             implicitWidth: 180
             color: "#1f2335"
             border.color: "#292e42"
         }
+    }
 
-        Controls.MenuItem {
-            id: placeholderItem
+    // An item of a menu. `textColor` is dimmed for an item that is not available.
+    component MenuEntry: Controls.MenuItem {
+        id: entry
+        property color textColor: "#c0caf5"
+
+        contentItem: Text {
+            leftPadding: 12
+            rightPadding: 12
+            verticalAlignment: Text.AlignVCenter
+            text: entry.text
+            color: entry.enabled ? entry.textColor : "#565f89"
+            font.pixelSize: 13
+        }
+        background: Rectangle {
+            implicitHeight: 28
+            color: entry.highlighted ? "#292e42" : "transparent"
+        }
+    }
+
+    // Placeholder menus. Each holds one disabled item until its feature is implemented.
+    component PlaceholderMenu: DarkMenu {
+        required property string menuTitle
+        title: menuTitle
+
+        MenuEntry {
             text: "Not available yet"
             enabled: false
-
-            contentItem: Text {
-                leftPadding: 12
-                rightPadding: 12
-                verticalAlignment: Text.AlignVCenter
-                text: placeholderItem.text
-                color: "#565f89"
-                font.pixelSize: 13
-            }
-            background: Rectangle {
-                implicitHeight: 28
-                color: "transparent"
-            }
         }
     }
 
@@ -98,7 +111,14 @@ Controls.ApplicationWindow {
             }
         }
 
-        PlaceholderMenu { menuTitle: "Settings" }
+        DarkMenu {
+            title: "Settings"
+
+            MenuEntry {
+                text: "Shortcuts..."
+                onTriggered: settingsDialog.open()
+            }
+        }
         PlaceholderMenu { menuTitle: "Mode" }
         PlaceholderMenu { menuTitle: "Rearrange" }
     }

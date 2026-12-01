@@ -12,6 +12,7 @@ OpenMPI_jll = "fe0851c0-eecd-5654-98d4-656369965a5c"
 Python_jll = "93d3a430-8e7c-50da-8e8d-3dfcfb3baf05"
 QML = "2db162a6-7e43-52c3-8d84-290c1c42d82a"
 Sockets = "6462fe0b-24de-5631-8697-dd941f90decc"
+TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 
 [compat]
 MPIABI_jll = "1.0.1"
@@ -22,6 +23,7 @@ OffsetArrays = "1.15"
 OpenMPI_jll = "5.0.14"
 Python_jll = "3.11"
 QML = "0.13"
+TOML = "1"
 julia = "1.13"
 
 [apps]
@@ -30,8 +32,7 @@ ensemble = {}
 [extras]
 Artifacts = "56f22d72-fd6d-98f1-02f0-08ddc0907c33"
 OffsetArrays = "6fe1bfb0-de20-5000-8ca7-80f57d26f881"
-TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Artifacts", "OffsetArrays", "TOML", "Test"]
+test = ["Artifacts", "OffsetArrays", "Test"]

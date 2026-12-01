@@ -172,6 +172,59 @@ effect is that the REPL's `displaysize` reports the tall row count instead of th
 output is not truncated to the pane height, and programs that use the terminal height see the tall
 count. An invalid value, such as `0` or `abc`, is an error when the window is opened.
 
+## Settings
+
+The Settings menu has a "Shortcuts..." item, which sets the keys of three actions: Select (default `F1`), Zoom
+(default `F2`) and Reset (default `F3`). Each action needs its own shortcut.
+
+A shortcut is a key, with optional modifiers before it. The modifiers are any set of `Ctrl`, `Alt`, `Shift` and
+`Meta`, each at most once, in any order, and `Control` is accepted for `Ctrl`. The key is `F1` to `F12`, a letter or
+a digit. The parts are joined by `+` or `-`, or a mixture of both, and names are not case-sensitive. Examples are `F2`,
+`Ctrl+A`, `Ctrl-Meta-B` and `Ctrl-Alt+Shift-Meta+F5`. A shortcut is shown and stored in the canonical Qt form, with
+the modifiers in the order `Ctrl`, `Alt`, `Shift`, `Meta`, joined by `+`, and the key in upper case: `Ctrl-Meta-b`
+becomes `Ctrl+Meta+B`. Two spellings of the same shortcut count as one, so they cannot be used for two actions.
+
+Settings have two layers. For each action, the value is the first of these that is set:
+
+1. the local value, in the `[MPIEnsemble]` table of the `LocalPreferences.toml` of the local project (see below), as
+   `shortcut_select`, `shortcut_zoom` or `shortcut_reset`;
+2. the global value, in the `[shortcuts]` table, with keys `select`, `zoom` and `reset`, of `mpiensemble.toml` in the
+   `config` directory of the first depot, which is `~/.julia/config/mpiensemble.toml` by default;
+3. the built-in default.
+
+```toml
+[shortcuts]
+select = "F5"
+```
+
+The global file applies to every instance of MPIEnsemble. A key in `[shortcuts]` that is not one of these three is an
+error, and so is a `shortcut_*` key in the `[MPIEnsemble]` table of a local file that is not one of its three. Other
+tables and keys in either file are kept when MPIEnsemble writes it. Comments are not kept: MPIEnsemble rewrites the
+file, so a comment in it is lost when a setting is changed. An unreadable file, an invalid shortcut, or an unknown
+key stops MPIEnsemble with a message that names the file and the key, and the window does not open. Writing is atomic:
+the new text is written to a temporary file in the same directory, which then replaces the file.
+
+The local project is the one that Julia would use for the directory the program runs from, unless a project is named
+explicitly:
+
+1. the project given with `--project`, or else the one named by the `JULIA_PROJECT` environment variable. A directory
+   names the project in it. `--project` alone, or `@.`, means the project found from the current directory, as in
+   rule 2;
+2. otherwise the project found from the current directory: the first `Project.toml` or `JuliaProject.toml` in it or
+   in one of its parent directories;
+3. otherwise there is no local project.
+
+The Shortcuts dialog shows the file that will be used, and which rule chose it. Local values are stored in the
+`LocalPreferences.toml` in the directory of that project. Writing one does not change `Project.toml`, and a
+`LocalPreferences.toml` left with no content is removed.
+
+In the Shortcuts dialog, ticking "Store for this project only" stores the shortcut in the local project. Unticking the
+box stores it globally, and removes the local value. Reset removes the local value, and the dialog then shows the
+global value or the default. Without a local project, the box is disabled and the dialog says why.
+
+With `ensemble`, the local project is chosen the same way: the shim sets neither `--project` nor `JULIA_PROJECT`, so the
+project is the one found from the directory that `ensemble` runs in, and outside a project there is none.
+
 ## MPI builds
 
 The package installs the MPI builds MPICH_jll, OpenMPI_jll, MPItrampoline_jll and MPIABI_jll, which are

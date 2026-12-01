@@ -20,6 +20,7 @@ include("ReplSession.jl")
 include("PaneModel.jl")
 include("ReplPane.jl")
 include("TabSet.jl")
+include("Settings.jl")
 
 const GUI_FILE = joinpath(@__DIR__, "Gui.jl")
 
@@ -129,6 +130,8 @@ count) and an invalid environment variable are reported before any window opens:
 `stderr` and the function returns `1`. Other errors are not caught. On Linux, when none of `DISPLAY`,
 `WAYLAND_DISPLAY` or `QT_QPA_PLATFORM` is set, the same happens with a message about the display, because Qt
 aborts the process without one.
+A settings file that cannot be read, or holds an invalid shortcut, is reported on standard error, and the function
+returns `1` before the window opens. See `Settings`.
 Returns the process exit code: `0` after the window is closed, or `1` as described above.
 """
 function main(args = ARGS)
@@ -143,7 +146,13 @@ function main(args = ARGS)
         println(stderr, "MPIEnsemble: no display: set DISPLAY (X11) or WAYLAND_DISPLAY (Wayland) to open the window")
         return 1
     end
-    Base.invokelatest(gui_function(:run_single_repl); tall_rows, rank_count = nranks, command)
+    try
+        Base.invokelatest(gui_function(:run_single_repl); tall_rows, rank_count = nranks, command)
+    catch err
+        err isa Settings.SettingsError || rethrow()
+        println(stderr, "MPIEnsemble: ", err.msg)
+        return 1
+    end
     return 0
 end
 

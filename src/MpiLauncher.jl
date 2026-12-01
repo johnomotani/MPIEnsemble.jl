@@ -28,6 +28,8 @@ const SOCKET_NAME = "ranks.sock"
 const MIN_PYTHON = (3, 11)
 const WRAPPER_SCRIPT = joinpath(@__DIR__, "wrapper", "wrapper.py")
 const RANK_TERM = "xterm-256color"
+# The separator between the entries of JULIA_LOAD_PATH.
+const LOAD_PATH_SEPARATOR = Sys.iswindows() ? ";" : ":"
 const RANK_FRAME_BUFFER = 256
 
 # The JLL binaries of MPIPreferences that provide mpiexec on Linux. MicrosoftMPI_jll is Windows only.
@@ -546,6 +548,56 @@ function kill!(job::Job)
 end
 
 """
+    app_load_path_entries() -> Vector{String}
+
+The entries that a Pkg app's shim puts in JULIA_LOAD_PATH: the app's environment, `environments/apps/MPIEnsemble`
+in the first depot, for an app installed with `pkg> app add`, and the package's own directory for an app
+installed with `pkg> app develop`. The shim does not record the JULIA_LOAD_PATH that it replaces, so these
+entries are the only ones that are known to come from the shim.
+"""
+function app_load_path_entries()
+    name = string(nameof(parentmodule(@__MODULE__)))
+    return String[normpath(joinpath(first(DEPOT_PATH), "environments", "apps", name)),
+        normpath(pkgdir(parentmodule(@__MODULE__)))]
+end
+
+"""
+    rank_load_path(inherited, shim_entries) -> Union{String, Nothing}
+
+The JULIA_LOAD_PATH that the ranks get, from `inherited`, the value of JULIA_LOAD_PATH in this process, which is
+`nothing` when it is not set. The entries in `shim_entries` (see `app_load_path_entries`) are removed from it, and
+the other entries are kept in their order, so a value set by the user is returned unchanged. The result is
+`nothing` when no entries are left, which means the ranks get no JULIA_LOAD_PATH and Julia's default applies.
+An empty `inherited` gives the empty string.
+
+An entry that the user sets to one of `shim_entries` is removed as well, since it cannot be told apart from the
+shim's entry.
+"""
+function rank_load_path(inherited::Union{Nothing, AbstractString}, shim_entries)
+    inherited === nothing && return nothing
+    isempty(inherited) && return String(inherited)
+    shim = Set(normpath.(shim_entries))
+    kept = [entry for entry in split(inherited, LOAD_PATH_SEPARATOR) if !(normpath(entry) in shim)]
+    isempty(kept) && return nothing
+    return join(kept, LOAD_PATH_SEPARATOR)
+end
+
+# The environment that the launcher and so the ranks inherit: the launcher's own environment if it has one,
+# otherwise this process's. JULIA_LOAD_PATH is set to `load_path`, or removed when `load_path` is `nothing`.
+function launcher_environment(launcher_env, load_path::Union{Nothing, AbstractString})
+    env = if launcher_env === nothing
+        Dict{String, String}(ENV)
+    else
+        Dict{String, String}(let (key, value) = split(entry, "="; limit = 2)
+            String(key) => String(value)
+        end for entry in launcher_env)
+    end
+    delete!(env, "JULIA_LOAD_PATH")
+    load_path === nothing || (env["JULIA_LOAD_PATH"] = String(load_path))
+    return env
+end
+
+"""
     launch(nranks, rows, cols; launcher = mpiexec_command(), python = python_executable(),
         timeout = 60, wrapper = WRAPPER_SCRIPT, command = String[]) -> Job
 
@@ -556,9 +608,10 @@ all of them have connected and been sent the initial terminal size of `rows` by 
 interpreter, by default the one from Python_jll. The launcher, the wrappers and their child processes run in
 a new session, so that `shutdown!` can stop all of them. Each child process is `command`, which is a vector of
 arguments with the executable first, run as given. It is looked up on the PATH of this process, and receives
-TERM=xterm-256color. An empty `command`, the default, runs `julia -q` from the directory of the julia running
-this process: that directory comes first on the ranks' PATH. Every rank gets `JULIA_PROJECT` from the active
-project. `timeout` is the number of seconds allowed for all the ranks to connect.
+TERM=xterm-256color. Their JULIA_LOAD_PATH is this process's, with the entries of the Pkg app shim removed (see
+`rank_load_path`); it is not set when nothing is left. An empty `command`, the default, runs `julia -q` from the
+directory of the julia running this process: that directory comes first on the ranks' PATH. Every rank gets `JULIA_PROJECT` from the active project. `timeout` is the number of seconds allowed
+for all the ranks to connect.
 
 Throws an error, after stopping the launcher, if the launcher is not found, exits before all ranks connect,
 a wrapper sends a HELLO with the wrong number of ranks or an invalid rank, or the ranks do not all connect
@@ -589,8 +642,8 @@ function launch(nranks::Integer, rows::Integer, cols::Integer; launcher::Cmd = m
             push!(argv, "--")
             append!(argv, String.(command))
         end
-        cmd = Cmd(argv)
-        launcher.env === nothing || (cmd = setenv(cmd, launcher.env))
+        load_path = rank_load_path(get(ENV, "JULIA_LOAD_PATH", nothing), app_load_path_entries())
+        cmd = setenv(Cmd(argv), launcher_environment(launcher.env, load_path))
         cmd = addenv(cmd, environment...)
         process = run(pipeline(cmd; stdin = devnull); wait = false)
         ranks = connect_ranks(server, process, nranks, timeout, resize)

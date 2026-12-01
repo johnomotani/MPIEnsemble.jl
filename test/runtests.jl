@@ -1,4 +1,5 @@
 using Test
+using TOML
 using MPIEnsemble
 
 @testset "MPIEnsemble" begin

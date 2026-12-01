@@ -468,6 +468,51 @@ end
     end
 end
 
+# The first DATA frame of a rank whose wrapper runs in the fake wrapper's load_path mode: its JULIA_LOAD_PATH.
+function load_path_report(conn::RankConnection)
+    frame = take_frame!(conn)
+    frame.type == T_DATA || error("rank $(conn.rank) sent a frame other than DATA")
+    return String(frame.payload)
+end
+
+@testset "rank_load_path removes only the app shim's entries" begin
+    shim = ["/depot/environments/apps/MPIEnsemble", "/home/user/checkout"]
+    rank_load_path = MPIEnsemble.MpiLauncher.rank_load_path
+    @test rank_load_path(nothing, shim) === nothing
+    @test rank_load_path("", shim) == ""
+    @test rank_load_path("@:@stdlib:/my/env", shim) == "@:@stdlib:/my/env"
+    @test rank_load_path("@:@stdlib:/my/env", []) == "@:@stdlib:/my/env"
+    @test rank_load_path("/depot/environments/apps/MPIEnsemble", shim) === nothing
+    # Only the path as the shim writes it, after normpath, is removed: a trailing slash makes another path.
+    @test rank_load_path("/depot/environments/apps/MPIEnsemble/", shim) == "/depot/environments/apps/MPIEnsemble/"
+    @test rank_load_path("/home/user/checkout:/depot/environments/apps/MPIEnsemble", shim) === nothing
+    @test rank_load_path("/my/env:/depot/environments/apps/MPIEnsemble", shim) == "/my/env"
+    @test rank_load_path("/depot/environments/apps/MPIEnsemble:@:/my/env", shim) == "@:/my/env"
+end
+
+@testset "MpiLauncher gives the ranks the JULIA_LOAD_PATH of its process, minus the app shim's entries" begin
+    app_dir = joinpath(first(DEPOT_PATH), "environments", "apps", "MPIEnsemble")
+    cases = (
+        (nothing, "'unset'"),
+        ("", "''"),
+        ("@:@stdlib:/my/env", "'@:@stdlib:/my/env'"),
+        (app_dir, "'unset'"),
+        (app_dir * ":/my/env", "'/my/env'"),
+    )
+    with_runtime() do
+        for (value, expected) in cases
+            withenv("FAKE_WRAPPER_MODE" => "load_path", "JULIA_LOAD_PATH" => value) do
+                job = launch(1, 24, 80; launcher = FAKE_LAUNCHER, timeout = 30, wrapper = FAKE_WRAPPER)
+                try
+                    @test load_path_report(only(job.ranks)) == "JULIA_LOAD_PATH " * expected * "\r\n"
+                finally
+                    shutdown!(job)
+                end
+            end
+        end
+    end
+end
+
 @testset "MpiLauncher with the real wrapper and julia, using the fake launcher" begin
     with_runtime() do
         # The ranks inherit this process's environment. The expected values are read before the launch, which

@@ -6,34 +6,73 @@ only; requires Julia 1.13 or later.
 This package is under development. The window shows Julia REPLs in tabs, and MPI tabs, each with one REPL per
 MPI rank. A window may hold several MPI tabs, each with its own job.
 
+## Installation
+
+Julia 1.13 or later is needed. Install the package as an app, which creates an executable called `ensemble`:
+
+```
+pkg> app add https://github.com/johnomotani/MPIEnsemble.jl
+```
+
+or, from a local clone of this repository,
+
+```
+pkg> app add /path/to/MPIEnsemble.jl
+```
+
+Pkg installs `ensemble` into `~/.julia/bin`. Put that directory on your `PATH` (for example, in `~/.bashrc`):
+
+```
+export PATH="$HOME/.julia/bin:$PATH"
+```
+
+Pkg warns when the directory is not on `PATH` after an install. `pkg> app update MPIEnsemble` updates the app and
+`pkg> app rm MPIEnsemble` removes it. The executable runs with the Julia that installed it; `JULIA_APPS_JULIA_CMD`
+overrides that Julia.
+
+A path to a local clone installs the last commit of the clone's current branch. Uncommitted changes are not
+included, so commit them first to install them.
+
 ## Usage
 
 ```
-julia --project -m MPIEnsemble [N [command...]]
+ensemble [N [command...]]
 ```
+
+The examples below use `ensemble`. From a clone of the repository, `julia --project -m MPIEnsemble` takes the same
+arguments.
 
 The optional argument `N` is a non-negative whole number, and it sets the window's first tab:
 
-- `0` opens a window whose only tab is a serial Julia REPL, for example `julia --project -m MPIEnsemble 0`.
-- A positive number, such as `julia --project -m MPIEnsemble 4`, opens an MPI tab with that many ranks.
+- `0` opens a window whose only tab is a serial Julia REPL, for example `ensemble 0`.
+- A positive number, such as `ensemble 4`, opens an MPI tab with that many ranks.
 - Without an argument, the window has no tab at first, and a launch dialog asks what to open: "Serial Julia
   REPL", or "MPI with N ranks" for a whole number N of 1 or more. The dialog's result becomes the first tab.
   Cancel closes the window, which then ends the program without error.
 
 Any argument after `N` is the command that each rank runs, with its executable first. It is only allowed with
-a positive `N`, and it needs `N`: `julia --project -m MPIEnsemble 0 julia` and `julia --project -m MPIEnsemble julia`
-are errors. The shell splits this line into arguments in the usual way, so an argument with spaces must be quoted there,
+a positive `N`, and it needs `N`: `ensemble 0 julia` and `ensemble julia` are errors. The launcher treats a bare
+`--` argument as the end of the Julia flags, so do not pass `--` to `ensemble`. The shell splits this line into arguments in the usual way, so an argument with spaces must be quoted there,
 for example `'--project=my dir'`; MPIEnsemble does not split them again. The first argument is looked up on the
 PATH of the shell that starts MPIEnsemble, and the other arguments are passed to it unchanged. For example, to run each rank with a chosen Julia and its own flags,
 with two threads each:
 
 ```
-julia --project -m MPIEnsemble 4 /opt/julia/bin/julia --project -t2
+ensemble 4 /opt/julia/bin/julia --project -t2
 ```
 
 Without a command, each rank runs the default command, `julia -q`, from the directory of the running Julia.
 An explicit command replaces the default entirely: `-q` is not added to it, and the directory of the running
 Julia is not put first on the PATH. With `4 julia --project -t1`, each rank runs `julia --project -t1` from the PATH.
+
+The ranks get the `JULIA_LOAD_PATH` of the process that started them, except the entries that the Pkg app
+shim adds for `ensemble`; if nothing is left, the ranks have none, and Julia's default applies. A `--project`
+given in a rank's command therefore finds the packages of that project. The `ensemble` executable sets
+`JULIA_LOAD_PATH` itself, so a value set by the user does not reach the ranks when `ensemble` is used.
+
+The exit status is 0 when the window is closed. An invalid argument prints a message and gives status 1
+without opening a window. Without a display (none of `DISPLAY`, `WAYLAND_DISPLAY` or `QT_QPA_PLATFORM` set,
+on Linux), the message says so and the status is 1.
 
 A command that cannot be found is reported in the rank's pane as `wrapper: command not found: NAME`, and the rank
 has ended with exit status 127. Any other failure to start the command exits with status 126.
@@ -122,7 +161,7 @@ pane twice when the input is edited. Setting the environment variable `MPIENSEMB
 positive integer, for example
 
 ```
-MPIENSEMBLE_TALL_PTY_ROWS=200 julia --project -m MPIEnsemble
+MPIENSEMBLE_TALL_PTY_ROWS=200 ensemble
 ```
 
 gives the pseudo-terminal that many rows, or the pane's rows when there are more. The pane then shows a

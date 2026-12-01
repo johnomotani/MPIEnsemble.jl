@@ -12,9 +12,17 @@ tall_plain(html::AbstractString) = rstrip(replace(replace(html, r"<[^>]*>" => ""
         @test_throws "tall_rows must be nothing or a positive integer" MPIEnsemble.run_single_repl(tall_rows = bad)
     end
     for bad in ("0", "-1", "x", "", "2.5")
-        withenv("MPIENSEMBLE_TALL_PTY_ROWS" => bad) do
-            @test_throws "MPIENSEMBLE_TALL_PTY_ROWS must be a positive integer" MPIEnsemble.main(String[])
+        message, status = mktemp() do path, io
+            status = withenv("MPIENSEMBLE_TALL_PTY_ROWS" => bad) do
+                redirect_stderr(io) do
+                    MPIEnsemble.main(String[])
+                end
+            end
+            close(io)
+            (read(path, String), status)
         end
+        @test status == 1
+        @test occursin("MPIENSEMBLE_TALL_PTY_ROWS must be a positive integer", message)
     end
     withenv("MPIENSEMBLE_TALL_PTY_ROWS" => "200") do
         @test MPIEnsemble.tall_rows_from_env() == 200

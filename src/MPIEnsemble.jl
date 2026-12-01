@@ -124,13 +124,25 @@ itself.
 The window's pseudo-terminal is sized to the pane unless the environment variable
 `MPIENSEMBLE_TALL_PTY_ROWS` is set to a positive integer, which gives it that many rows or the pane's rows
 if more; see `Gui.run_single_repl`.
-Throws `ArgumentError` on invalid arguments (a first argument that is not a non-negative integer, or a command
-without a positive rank count) or an invalid environment variable, before any window opens.
-Returns the process exit code, `0`.
+Invalid arguments (a first argument that is not a non-negative integer, or a command without a positive rank
+count) and an invalid environment variable are reported before any window opens: the message is printed to
+`stderr` and the function returns `1`. Other errors are not caught. On Linux, when none of `DISPLAY`,
+`WAYLAND_DISPLAY` or `QT_QPA_PLATFORM` is set, the same happens with a message about the display, because Qt
+aborts the process without one.
+Returns the process exit code: `0` after the window is closed, or `1` as described above.
 """
 function main(args = ARGS)
-    nranks, command = parse_launch_arguments(args)
-    tall_rows = tall_rows_from_env()
+    nranks, command, tall_rows = try
+        (parse_launch_arguments(args)..., tall_rows_from_env())
+    catch err
+        err isa ArgumentError || rethrow()
+        println(stderr, "MPIEnsemble: ", err.msg)
+        return 1
+    end
+    if Sys.islinux() && !any(key -> !isempty(get(ENV, key, "")), ("DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM"))
+        println(stderr, "MPIEnsemble: no display: set DISPLAY (X11) or WAYLAND_DISPLAY (Wayland) to open the window")
+        return 1
+    end
     Base.invokelatest(gui_function(:run_single_repl); tall_rows, rank_count = nranks, command)
     return 0
 end

@@ -8,7 +8,7 @@ module MPIEnsemble
 export run_single_repl
 
 include("RankSpec.jl")
-using .RankSpec: parse_rank_count
+using .RankSpec: parse_launch_arguments
 
 include("Pty.jl")
 include("KeyMap.jl")
@@ -51,17 +51,46 @@ function check_rank_count(rank_count)
     return Int(rank_count)
 end
 
-"""
-    run_single_repl(; tall_rows = nothing, rank_count = nothing) -> Nothing
+# The start-up count: `nothing` asks the launch dialog, 0 opens a serial Julia REPL, and a positive integer
+# opens an MPI tab with that many ranks. Its value is returned as an `Int`, or `nothing`.
+function check_startup_count(rank_count)
+    rank_count === nothing && return nothing
+    if !(rank_count isa Integer) || rank_count isa Bool || rank_count < 0
+        throw(ArgumentError("rank count must be a non-negative integer (0 for a serial Julia REPL), " *
+            "got $(repr(rank_count))"))
+    end
+    return Int(rank_count)
+end
 
-Open the window, with one REPL tab, and block until it is closed. See `Gui.run_single_repl`, which this
-loads on first use. Opening a window needs a display. Arguments are checked before the GUI code is loaded,
-so invalid ones are reported without a display.
+# The start-up command: a vector of strings, which is empty for the default command. It is only given with an
+# MPI start-up, so it is checked against the start-up count (see `check_startup_count`).
+function check_startup_command(command, rank_count)
+    command isa AbstractVector{<:AbstractString} ||
+        throw(ArgumentError("the command must be a vector of strings, got $(repr(command))"))
+    isempty(command) && return String[]
+    (rank_count isa Integer && rank_count >= 1) ||
+        throw(ArgumentError("a command needs an MPI start-up with a rank count of 1 or more, got rank count " *
+            "$(repr(rank_count))"))
+    return String[String(a) for a in command]
+end
+
 """
-function run_single_repl(; tall_rows = nothing, rank_count = nothing, kwargs...)
+    run_single_repl(; tall_rows = nothing, rank_count = nothing, command = String[]) -> Nothing
+
+Open the window and block until it is closed. `rank_count` sets the window's only tab at start-up: `0` gives a
+serial Julia REPL tab, a positive integer gives an MPI tab with that many ranks, and `nothing` (the default)
+gives no tab and a launch dialog asks for the first tab. `command` is the command that the start-up MPI tab's
+ranks run, as a vector of arguments with the executable first; empty (the default) runs the default command
+(see `MpiLauncher.launch`). A command needs a positive `rank_count`. See `Gui.run_single_repl`, which this loads
+on first use. Opening a window needs a display. Arguments are checked before the GUI code is loaded, so invalid
+ones are reported without a display.
+"""
+function run_single_repl(; tall_rows = nothing, rank_count = nothing, command = String[], kwargs...)
     tall = check_tall_rows(tall_rows)
-    ranks = check_rank_count(rank_count)
-    return Base.invokelatest(gui_function(:run_single_repl); tall_rows = tall, rank_count = ranks, kwargs...)
+    ranks = check_startup_count(rank_count)
+    cmd = check_startup_command(command, ranks)
+    return Base.invokelatest(gui_function(:run_single_repl); tall_rows = tall, rank_count = ranks,
+        command = cmd, kwargs...)
 end
 
 # Environment variable that sets `tall_rows` for the single-REPL window.
@@ -81,19 +110,40 @@ end
 """
     main(args = ARGS) -> Int
 
-Run MPIEnsemble, which opens the single-REPL window and blocks until it is closed. `args` may hold one
-positive integer, the number of MPI ranks. The window records it in its state; without it, the window
-asks for the number in a dialog, and Cancel closes the window without a count. No MPI ranks are launched.
+Run MPIEnsemble, which opens the window and blocks until it is closed.
+
+The first argument, if any, is the rank count: `0` makes the window's only tab at start-up a serial Julia REPL, and
+a positive integer `N` makes it an MPI tab with `N` ranks. Every argument after the rank count is the command that
+each rank runs, with the executable first, as in `julia --project -m MPIEnsemble 4 julia --project -t2`. Each
+argument is taken as it is given, with no splitting. Without a command, the ranks run the default command, which is
+`julia -q` from the directory of the running Julia (see `MpiLauncher.launch`). A command given with the rank count
+0, or without a rank count, is an error. Without an argument, the window has no tab until its launch dialog is
+answered: "Serial Julia REPL" opens a REPL tab, and "MPI with N ranks" opens an MPI tab, which runs the command
+typed in the dialog's command field, if any. Cancel closes the window. No MPI ranks are launched by this function
+itself.
 The window's pseudo-terminal is sized to the pane unless the environment variable
 `MPIENSEMBLE_TALL_PTY_ROWS` is set to a positive integer, which gives it that many rows or the pane's rows
 if more; see `Gui.run_single_repl`.
-Throws `ArgumentError` on invalid arguments or an invalid environment variable, before any window opens.
-Returns the process exit code, `0`.
+Invalid arguments (a first argument that is not a non-negative integer, or a command without a positive rank
+count) and an invalid environment variable are reported before any window opens: the message is printed to
+`stderr` and the function returns `1`. Other errors are not caught. On Linux, when none of `DISPLAY`,
+`WAYLAND_DISPLAY` or `QT_QPA_PLATFORM` is set, the same happens with a message about the display, because Qt
+aborts the process without one.
+Returns the process exit code: `0` after the window is closed, or `1` as described above.
 """
 function main(args = ARGS)
-    nranks = parse_rank_count(args)
-    tall_rows = tall_rows_from_env()
-    Base.invokelatest(gui_function(:run_single_repl); tall_rows, rank_count = nranks)
+    nranks, command, tall_rows = try
+        (parse_launch_arguments(args)..., tall_rows_from_env())
+    catch err
+        err isa ArgumentError || rethrow()
+        println(stderr, "MPIEnsemble: ", err.msg)
+        return 1
+    end
+    if Sys.islinux() && !any(key -> !isempty(get(ENV, key, "")), ("DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM"))
+        println(stderr, "MPIEnsemble: no display: set DISPLAY (X11) or WAYLAND_DISPLAY (Wayland) to open the window")
+        return 1
+    end
+    Base.invokelatest(gui_function(:run_single_repl); tall_rows, rank_count = nranks, command)
     return 0
 end
 

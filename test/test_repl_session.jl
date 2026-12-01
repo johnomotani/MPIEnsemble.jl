@@ -62,6 +62,12 @@ end
     @test RS.describe_exit(RS.ExitInfo(0, 0)) == "Julia exited with code 0"
 end
 
+@testset "describe_exit says The command for an MPI rank, which need not be Julia" begin
+    @test RS.describe_exit(RS.ExitInfo(3, 0); rank = true) == "The command exited with code 3"
+    @test RS.describe_exit(RS.ExitInfo(0, 9); rank = true) == "The command was killed by signal 9 (SIGKILL)"
+    @test RS.describe_exit(RS.ExitInfo(0, 60); rank = true) == "The command was killed by signal 60"
+end
+
 @testset "exit_info throws for a process that is still running" begin
     s = MPIEnsemble.Pty.spawn(Cmd(["sleep", "30"]))
     try

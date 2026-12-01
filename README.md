@@ -3,21 +3,95 @@
 A window of per-rank terminal panes for interactive MPI work in Julia. Linux
 only; requires Julia 1.13 or later.
 
-This package is under development. The window shows Julia REPLs in tabs, and, with a rank count, an MPI tab
-with one REPL per MPI rank.
+This package is under development. The window shows Julia REPLs in tabs, and MPI tabs, each with one REPL per
+MPI rank. A window may hold several MPI tabs, each with its own job.
+
+## Installation
+
+Julia 1.13 or later is needed. Install the package as an app, which creates an executable called `ensemble`:
+
+```
+pkg> app add https://github.com/johnomotani/MPIEnsemble.jl
+```
+
+or, from a local clone of this repository,
+
+```
+pkg> app add /path/to/MPIEnsemble.jl
+```
+
+Pkg installs `ensemble` into `~/.julia/bin`. Put that directory on your `PATH` (for example, in `~/.bashrc`):
+
+```
+export PATH="$HOME/.julia/bin:$PATH"
+```
+
+Pkg warns when the directory is not on `PATH` after an install. `pkg> app update MPIEnsemble` updates the app and
+`pkg> app rm MPIEnsemble` removes it. The executable runs with the Julia that installed it; `JULIA_APPS_JULIA_CMD`
+overrides that Julia.
+
+A path to a local clone installs the last commit of the clone's current branch. Uncommitted changes are not
+included, so commit them first to install them.
 
 ## Usage
 
 ```
-julia --project -m MPIEnsemble [RANKS]
+ensemble [N [command...]]
 ```
 
-The optional argument `RANKS` is the number of MPI ranks, a positive integer. Without it, the window shows a
-dialog that asks for the number; OK records it, and Cancel closes the window, which then ends the program
-without error.
+The examples below use `ensemble`. From a clone of the repository, `julia --project -m MPIEnsemble` takes the same
+arguments.
 
-With a number, the window opens an MPI tab after the first REPL tab and starts that many ranks under the
-`mpiexec` given by MPIPreferences.jl (see MPI builds below). The tab says "Starting N MPI ranks…" until the
+The optional argument `N` is a non-negative whole number, and it sets the window's first tab:
+
+- `0` opens a window whose only tab is a serial Julia REPL, for example `ensemble 0`.
+- A positive number, such as `ensemble 4`, opens an MPI tab with that many ranks.
+- Without an argument, the window has no tab at first, and a launch dialog asks what to open: "Serial Julia
+  REPL", or "MPI with N ranks" for a whole number N of 1 or more. The dialog's result becomes the first tab.
+  Cancel closes the window, which then ends the program without error.
+
+Any argument after `N` is the command that each rank runs, with its executable first. It is only allowed with
+a positive `N`, and it needs `N`: `ensemble 0 julia` and `ensemble julia` are errors. The launcher treats a bare
+`--` argument as the end of the Julia flags, so do not pass `--` to `ensemble`. The shell splits this line into arguments in the usual way, so an argument with spaces must be quoted there,
+for example `'--project=my dir'`; MPIEnsemble does not split them again. The first argument is looked up on the
+PATH of the shell that starts MPIEnsemble, and the other arguments are passed to it unchanged. For example, to run each rank with a chosen Julia and its own flags,
+with two threads each:
+
+```
+ensemble 4 /opt/julia/bin/julia --project -t2
+```
+
+Without a command, each rank runs the default command, `julia -q`, from the directory of the running Julia.
+An explicit command replaces the default entirely: `-q` is not added to it, and the directory of the running
+Julia is not put first on the PATH. With `4 julia --project -t1`, each rank runs `julia --project -t1` from the PATH.
+
+The ranks get the `JULIA_LOAD_PATH` of the process that started them, except the entries that the Pkg app
+shim adds for `ensemble`; if nothing is left, the ranks have none, and Julia's default applies. A `--project`
+given in a rank's command therefore finds the packages of that project. The `ensemble` executable sets
+`JULIA_LOAD_PATH` itself, so a value set by the user does not reach the ranks when `ensemble` is used.
+
+The exit status is 0 when the window is closed. An invalid argument prints a message and gives status 1
+without opening a window. Without a display (none of `DISPLAY`, `WAYLAND_DISPLAY` or `QT_QPA_PLATFORM` set,
+on Linux), the message says so and the status is 1.
+
+A command that cannot be found is reported in the rank's pane as `wrapper: command not found: NAME`, and the rank
+has ended with exit status 127. Any other failure to start the command exits with status 126.
+
+The launch dialog has a "Command (optional)" field below the rank count, for the MPI choice. Its text is split
+into arguments in the way a POSIX shell splits them, which `Base.shell_split` does: arguments are separated by
+spaces or tabs, and an argument that contains spaces is enclosed in single or double quotes, for example
+`/opt/julia/bin/julia --project "--sysimage=my image.so"`. Quotes are removed, and outside quotes a backslash
+escapes the next character. An empty or blank field means the default command. A quote that is not closed is shown in the dialog,
+and nothing is launched until it is corrected. The field starts with the command of the last MPI tab opened in
+the window, so the next MPI tab can run the same command. Each MPI tab keeps its own command, which restarts
+reuse, and the tab shows it as a tooltip when you hover over its status line.
+
+The "+" button in the tab bar opens the launch dialog, and its result is a new tab; Cancel then adds nothing.
+
+With a positive number, the window's only tab at start-up is an MPI tab, and it starts that many ranks under the
+`mpiexec` given by MPIPreferences.jl (see MPI builds below). The window has no REPL tab until one is opened with
+"+". The "+" dialog can open another MPI tab with any number of ranks, and it starts with the count last used.
+Each MPI tab has its own job, so several jobs can run at once. Each tab says "Starting N MPI ranks…" until the
 job has started, and this does not block the window, so the REPL tabs work meanwhile. Then the tab shows one
 REPL pane per rank, in rank order, in a grid with ceil(sqrt(N)) columns and cells of equal size. Each pane shows
 its rank number in its top-right corner. Each rank's REPL runs in its own Julia process. The keys, paste and mouse
@@ -30,8 +104,8 @@ working. When a rank's Julia exits, its pane shows the exit code, and says that 
 job to restart; a rank pane has no Restart button. If a rank's connection closes without its exit report,
 the error is shown in that rank's pane, and the other ranks keep working.
 
-Closing the MPI tab ends the job, and the MPI tab is not opened again: start the window again to launch the
-ranks again. Closing the window also ends the job. Either way, the wrapper processes and the launcher stop.
+Closing an MPI tab ends its job, and no other tab's job. Closing the window ends every job. Either way, the
+wrapper processes and the launcher of each job stop.
 
 The launcher that starts the ranks, `MpiLauncher.jl`, can also be used on its own.
 
@@ -40,8 +114,8 @@ The following are not implemented yet: input broadcast to all ranks, and restart
 The window needs a display (on Linux, for example, an X server or Wayland session).
 
 The window has a tab bar across its top, with one tab for each REPL, titled "Julia 1", "Julia 2" and so on
-in the order they were opened. The MPI tab, when there is one, is titled "MPI" and comes after the first REPL
-tab. Clicking a tab shows its REPL, and the "+" button at the end of the bar opens
+in the order they were opened. The MPI tabs are titled "MPI", "MPI 2", "MPI 3" and so on, in the order they
+were opened. Clicking a tab shows its REPL, and the "+" button at the end of the bar opens
 another REPL tab and shows it. Each tab has its own REPL, output, scrollback, selection and restart prompt.
 A tab's close button, or a middle-click on the tab, closes it and ends its REPL; the tab to its right is then
 shown, or the tab to its left if there is none. Closing the last tab closes the window, and so does closing
@@ -56,7 +130,9 @@ ended, such as "Julia exited with code 0" or "Julia was killed by signal 9 (SIGK
 Restart button; pressing Return also restarts. Restarting starts a new REPL in the same pane, after a
 separator line, and the earlier output stays above it. The output stays selectable and scrollable while
 the prompt is shown, and other keys are ignored until the REPL restarts. Scrolling up with the mouse
-wheel stops the view following new output; typing returns it to the bottom.
+wheel stops the view following new output; typing returns it to the bottom. An MPI rank's prompt says
+"The command" in place of "Julia", since the rank's command need not be Julia, and a rank cannot be
+restarted on its own.
 
 Programs in the window can ask the terminal for its cursor position, its screen size or its device
 attributes, and the window answers, so a program that waits for the reply does not stall. Those replies
@@ -85,7 +161,7 @@ pane twice when the input is edited. Setting the environment variable `MPIENSEMB
 positive integer, for example
 
 ```
-MPIENSEMBLE_TALL_PTY_ROWS=200 julia --project -m MPIEnsemble
+MPIENSEMBLE_TALL_PTY_ROWS=200 ensemble
 ```
 
 gives the pseudo-terminal that many rows, or the pane's rows when there are more. The pane then shows a
@@ -107,12 +183,12 @@ Julia; its launcher is `mpiexec` on the PATH unless another command is given wit
 
 ## Wrapper
 
-`src/wrapper/wrapper.py` is the per-rank process that runs one Julia REPL in a pseudo-terminal and
-relays it over a Unix socket to the window. It runs with the Python interpreter provided by the
+`src/wrapper/wrapper.py` is the per-rank process that runs the rank's command (by default, a Julia REPL) in a
+pseudo-terminal and relays it over a Unix socket to the window. It runs with the Python interpreter provided by the
 Python_jll package, which is Python 3.11 or later, so no system Python is needed. Installing this package
 downloads that interpreter, which is about 54 MB. The wrapper uses only the Python standard library and runs
-on Linux only. Its docstring gives the environment variables, the frame format and the shutdown and failure
-behaviour. The window starts one wrapper per rank under `mpiexec`, through `MpiLauncher.jl`. Its tests are in
+on Linux only. Its docstring gives the environment variables, the command line, the frame format and the shutdown and
+failure behaviour. The window starts one wrapper per rank under `mpiexec`, through `MpiLauncher.jl`. Its tests are in
 `test/wrapper` (Python unit tests) and `test/test_wrapper.jl` (which runs them, and a round trip from Julia).
 Both use the same Python_jll interpreter, so `python3` on the PATH is not used.
 

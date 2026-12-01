@@ -3,7 +3,7 @@ import QtQuick.Controls as Controls
 import jlqml
 
 // Terminal pane: a ListView over the pane's row model, one HTML row per item. Each pane is a REPL pane
-// or the pane of one MPI rank (both in Main.qml), and sets `paneId`, `rowModel` and `props` from the model
+// or the pane of one MPI rank (both in Main.qml and MpiTabView.qml), and sets `paneId`, `rowModel` and `props` from the model
 // that repeats it. Calls to Julia name the pane with `paneId` first, except `isPasteChord`,
 // which only looks at the key. The owner sets `visible` for the pane, and a pane that is hidden is not
 // sized or refilled. The row height and the column width are measured with TextMetrics and reported to
@@ -95,7 +95,9 @@ Rectangle {
         return Math.floor(x / cellW) + 1
     }
 
-    onRefillCountChanged: {
+    // Moves a following view to the row that Julia names, or to the end. Called after a refill, and when the
+    // footer's height changes, which moves the end position.
+    function followView() {
         if (!props.follow)
             return
         if (props.target > 0)
@@ -103,6 +105,8 @@ Rectangle {
         else
             snapToEnd()
     }
+
+    onRefillCountChanged: followView()
 
     // A shown pane is sized, and a REPL pane takes the keyboard. A pane that is hidden is sized when it
     // is shown again.
@@ -167,6 +171,13 @@ Rectangle {
         clip: true
         model: rowModel
         boundsBehavior: Flickable.StopAtBounds
+        // Below the last row, space for the end prompt, which covers the bottom of the view. It is part of the
+        // scrollable content, so the view's height, and so the terminal size, does not change.
+        footer: Item {
+            width: view.width
+            height: props.ended ? endPrompt.height + endPrompt.anchors.margins : 0
+            onHeightChanged: pane.followView()
+        }
         property bool syncing: false
 
         onWidthChanged: pane.reportSize()

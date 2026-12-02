@@ -162,6 +162,22 @@ end
     end
 end
 
+@testset "tabs: a line on the screen is re-wrapped when the tab is narrowed, and shown so" begin
+    line = "a line of output that is longer than twenty-five columns"
+    st = rp_tab(rp_shell("printf '%s\\r\\n' '$line'; cat"))
+    try
+        rp_feed_until(s -> any(l -> occursin("twenty-five", l), rp_screen(s)), st)
+        RP.size!(st, 24, 25)
+        chunks = [line[1:25], line[26:50], line[51:end]]
+        @test rp_screen(st)[1:3] == rstrip.(chunks)
+        texts = [rstrip(rp_plain(st.pane.rows[k, 1])) for k in axes(st.pane.rows, 1)]
+        i = findfirst(==(rstrip(chunks[1])), texts)
+        @test i !== nothing && texts[i:(i + 2)] == rstrip.(chunks)
+    finally
+        RP.shutdown!(st)
+    end
+end
+
 # The Gui module, loaded on first use. Its window state and tab functions do not need a QML engine.
 # Loading QML creates a QGuiApplication, which needs a Qt platform plugin; the offscreen plugin does not
 # need a display. The variable is set only while QML loads, as Qt reads it at that point. Bound at top

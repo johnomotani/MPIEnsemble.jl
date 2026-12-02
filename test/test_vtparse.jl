@@ -496,11 +496,48 @@ end
         @test VT.screen_lines(t)[1] == "ab"
     end
 
-    @testset "text removed by narrowing is counted" begin
+    @testset "narrowing re-wraps a line that has not been emitted, and keeps the cursor in it" begin
+        t = feed_string(VT.Terminal(3, 10), "abcdefghi")
+        VT.resize_screen!(t, 3, 4)
+        @test VT.screen_lines(t) == ["abcd", "efgh", "i"]
+        @test VT.cursor_pos(t) == (3, 2)
+        @test VT.row_continues(t, 2) && VT.row_continues(t, 3)
+        @test VT.counters(t).discarded == 0
+    end
+
+    @testset "a cursor pending a wrap stays pending after narrowing" begin
+        t = feed_string(VT.Terminal(3, 10), "abcdefghij")
+        VT.resize_screen!(t, 3, 5)
+        @test VT.screen_lines(t) == ["abcde", "fghij", ""]
+        @test VT.cursor_pos(t) == (2, 5)
+        feed_string(t, "k")
+        @test VT.screen_lines(t) == ["abcde", "fghij", "k"]
+    end
+
+    @testset "widening joins the rows of a line again" begin
+        t = feed_string(VT.Terminal(4, 4), "abcdefg")
+        VT.resize_screen!(t, 4, 10)
+        @test VT.screen_lines(t) == ["abcdefg", "", "", ""]
+        @test VT.cursor_pos(t) == (1, 8)
+        @test VT.counters(t).discarded == 0
+    end
+
+    @testset "lines that are re-wrapped past the top leave the screen as a whole line" begin
         t = feed_string(VT.Terminal(2, 10), "abcdefghij")
         VT.resize_screen!(t, 2, 4)
-        @test VT.screen_lines(t)[1] == "abcd"
-        @test VT.counters(t).discarded == 1
+        @test VT.screen_lines(t) == ["efgh", "ij"]
+        @test isempty(VT.take_lines!(t))
+        feed_string(t, "\r\n\r\n")
+        @test [L.text for L in VT.take_lines!(t)] == ["abcdefghij"]
+    end
+
+    @testset "emitted rows are cut, not re-wrapped" begin
+        t = feed_string(VT.Terminal(3, 10), "abcdefghij\r\n")
+        feed_string(t, "\e[2J")
+        @test [L.text for L in VT.take_lines!(t)] == ["abcdefghij"]
+        VT.resize_screen!(t, 3, 4)
+        @test VT.screen_lines(t) == ["", "", ""]
+        @test VT.counters(t).discarded == 0
     end
 
     @testset "resizing while the alternate screen is active keeps the main screen" begin

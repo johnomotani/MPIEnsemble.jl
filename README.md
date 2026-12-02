@@ -119,8 +119,9 @@ were opened. Clicking a tab shows its REPL, and the "+" button at the end of the
 another REPL tab and shows it. Each tab has its own REPL, output, scrollback, selection and restart prompt.
 A tab's close button, or a middle-click on the tab, closes it and ends its REPL; the tab to its right is then
 shown, or the tab to its left if there is none. Closing the last tab closes the window, and so does closing
-the window itself, which ends every REPL. Tabs keep running while they are hidden. Tabs have no keyboard
-shortcuts yet, so keys such as Ctrl+Shift+T still go to the REPL as before.
+the window itself, which ends every REPL. Tabs keep running while they are hidden. Apart from the Select and
+Zoom shortcuts of MPI tabs (see below), tabs have no keyboard shortcuts yet, so keys such as Ctrl+Shift+T still go
+to the REPL as before.
 
 Keyboard input goes to the REPL: text, Return,
 Tab, arrows, Home, End, Backspace, Delete, PageUp, PageDown, function keys, and Ctrl and Alt
@@ -133,6 +134,14 @@ the prompt is shown, and other keys are ignored until the REPL restarts. Scrolli
 wheel stops the view following new output; typing returns it to the bottom. An MPI rank's prompt says
 "The command" in place of "Julia", since the rank's command need not be Julia, and a rank cannot be
 restarted on its own.
+
+In an MPI tab, the Select and Zoom shortcuts (default `F1` and `F2`, see Settings) act on a rank pane from the
+keyboard. Press the shortcut, type the pane number, which is the number in the pane's label, and press Enter. The
+pane's Select box or Zoom button then toggles, as a click on it does. The bar above the panes shows the prompt, such
+as "Select pane: 12". Digits add to the number, and Backspace removes one. Escape, or the same shortcut again,
+cancels. A number that names no pane, or no number at all, shows an error in the bar, and the prompt stays open so
+that the number can be corrected. Any other key is refused with a message, and no key typed at the prompt reaches a
+rank. Outside the prompt, a rank pane takes keys as usual. In a serial REPL tab, the shortcuts do nothing.
 
 Programs in the window can ask the terminal for its cursor position, its screen size or its device
 attributes, and the window answers, so a program that waits for the reply does not stall. Those replies
@@ -182,7 +191,8 @@ combination, for example `F2`, `Ctrl+A` or `Ctrl+Meta+B`. The first field has th
 with the focus shows a highlighted border. Tab and Shift+Tab move between the fields and the other controls, and
 Return, Enter and Escape keep their usual meanings. A press of a modifier key alone is ignored. Any other key that is
 not a shortcut key, such as Backspace, Delete or a punctuation key, leaves the value unchanged and shows an error in the
-dialog. The Reset button restores the value from the layer below the local one.
+dialog. The Reset button restores the value from the layer below the local one. Select and Zoom apply to MPI tabs (see
+Usage), and take effect as soon as the dialog is closed with OK. Reset has no effect yet.
 
 A shortcut is a key, with optional modifiers before it. The modifiers are any set of `Ctrl`, `Alt`, `Shift` and
 `Meta`, each at most once, in any order, and `Control` is accepted for `Ctrl`. The key is `F1` to `F12`, a letter or

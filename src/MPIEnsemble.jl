@@ -21,6 +21,7 @@ include("PaneModel.jl")
 include("ReplPane.jl")
 include("TabSet.jl")
 include("Settings.jl")
+include("RankEntry.jl")
 
 const GUI_FILE = joinpath(@__DIR__, "Gui.jl")
 

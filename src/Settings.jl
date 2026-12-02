@@ -17,9 +17,9 @@ import ..KeyMap: KEY_ESCAPE, KEY_F1, KEY_TAB, KEY_BACKTAB, KEY_BACKSPACE, KEY_RE
     KEY_DELETE, KEY_HOME, KEY_END, KEY_LEFT, KEY_UP, KEY_RIGHT, KEY_DOWN, KEY_PAGEUP, KEY_PAGEDOWN, KEY_NUMLOCK,
     KEY_SCROLLLOCK, MOD_SHIFT, MOD_CTRL, MOD_ALT, MOD_META, MODIFIER_KEYS
 
-export capture_shortcut, Locations, LocalProject, ShortcutState, SettingsError, default_global_file, select_local_project,
-    parse_shortcut, load_shortcuts, apply_shortcuts, local_unavailable_reason, local_preferences_file, source_label,
-    default_shortcuts
+export capture_shortcut, shortcut_action, Locations, LocalProject, ShortcutState, SettingsError, default_global_file,
+    select_local_project, parse_shortcut, load_shortcuts, apply_shortcuts, local_unavailable_reason,
+    local_preferences_file, source_label, default_shortcuts
 
 # The name of the package. Its table in LocalPreferences.toml is `[MPIEnsemble]`.
 const PACKAGE_NAME = "MPIEnsemble"
@@ -232,9 +232,39 @@ function capture_shortcut(key::Integer, modifiers::Integer)
     k == KEY_ESCAPE && return (:cancel, "")
     token = key_token(k, m)
     parse_shortcut(token)
+    return (:shortcut, shortcut_text(token, m))
+end
+
+# The canonical shortcut for the key text `token` with the Qt modifier bits `modifiers`.
+function shortcut_text(token::AbstractString, modifiers::Int)
     mods = [name for (bit, name) in ((MOD_CTRL, "Ctrl"), (MOD_ALT, "Alt"), (MOD_SHIFT, "Shift"), (MOD_META, "Meta"))
-        if m & bit != 0]
-    return (:shortcut, parse_shortcut(join(vcat(mods, [token]), "+")))
+        if modifiers & bit != 0]
+    return parse_shortcut(join(vcat(mods, [token]), "+"))
+end
+
+"""
+    shortcut_action(key, modifiers, shortcuts) -> Union{Nothing, Symbol}
+
+The action whose effective shortcut is the key press `key` with the Qt modifier bits `modifiers`, or `nothing`
+when no action has it. `shortcuts` maps each action to its `ShortcutState`, as `load_shortcuts` gives. A modifier key
+pressed alone, Escape and a key that is not a shortcut key match nothing. Never throws for a key press.
+"""
+function shortcut_action(key::Integer, modifiers::Integer, shortcuts)
+    k = Int(key)
+    m = Int(modifiers)
+    (k in MODIFIER_KEYS || k == KEY_ALTGR || k == KEY_ESCAPE) && return nothing
+    token = key_token(k, m)
+    try
+        parse_shortcut(token)
+    catch err
+        err isa ArgumentError || rethrow()
+        return nothing
+    end
+    text = shortcut_text(token, m)
+    for a in ACTIONS
+        shortcuts[a].value == text && return a
+    end
+    return nothing
 end
 
 # Throws `ArgumentError` if two actions have the same shortcut. `shortcuts` maps each action to its canonical

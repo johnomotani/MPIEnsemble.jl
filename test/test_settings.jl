@@ -542,3 +542,42 @@ end
     err = st_thrown(() -> ST.capture_shortcut(ST_KEY_TAB, 0))
     @test err.msg == st_thrown(() -> ST.parse_shortcut("Tab")).msg
 end
+
+@testset "settings: a key press matches the action whose shortcut it is" begin
+    states = ST.default_shortcuts()
+    @test ST.shortcut_action(ST_KEY_F1, 0, states) === :select
+    @test ST.shortcut_action(ST_KEY_F1 + 1, 0, states) === :zoom
+    @test ST.shortcut_action(ST_KEY_F1 + 2, 0, states) === :reset
+    # Modifiers change the key press, so it matches nothing unless a shortcut has them.
+    @test ST.shortcut_action(ST_KEY_F1, ST_MOD_SHIFT, states) === nothing
+    @test ST.shortcut_action(ST_KEY_F1, ST_MOD_CTRL, states) === nothing
+    @test ST.shortcut_action(ST_KEY_F1 + 4, 0, states) === nothing
+    # A modifier pressed alone, Escape, Enter and a key that is not a shortcut key match nothing.
+    @test ST.shortcut_action(ST_KEY_SHIFT, ST_MOD_SHIFT, states) === nothing
+    @test ST.shortcut_action(ST_KEY_ESCAPE, 0, states) === nothing
+    @test ST.shortcut_action(0x01000004, 0, states) === nothing
+    @test ST.shortcut_action(0x01000003, 0, states) === nothing
+end
+
+@testset "settings: a stored shortcut with modifiers matches only that key press" begin
+    root = st_root()
+    global_file = st_global(root)
+    mkpath(dirname(global_file))
+    write(global_file, "[shortcuts]\nselect = \"Ctrl+Shift+K\"\n")
+    states = ST.load_shortcuts(st_locations(root))
+    @test ST.shortcut_action(0x4b, ST_MOD_CTRL | ST_MOD_SHIFT, states) === :select
+    @test ST.shortcut_action(0x4b, ST_MOD_CTRL, states) === nothing
+    @test ST.shortcut_action(ST_KEY_F1, 0, states) === nothing
+    @test ST.shortcut_action(ST_KEY_F1 + 1, 0, states) === :zoom
+end
+
+@testset "settings: Shift+digit matches a digit shortcut as the Shift key press gives it" begin
+    root = st_root()
+    global_file = st_global(root)
+    mkpath(dirname(global_file))
+    write(global_file, "[shortcuts]\nzoom = \"Shift+1\"\n")
+    states = ST.load_shortcuts(st_locations(root))
+    @test ST.shortcut_action(0x21, ST_MOD_SHIFT, states) === :zoom
+    @test ST.shortcut_action(0x31, ST_MOD_SHIFT, states) === :zoom
+    @test ST.shortcut_action(0x31, 0, states) === nothing
+end

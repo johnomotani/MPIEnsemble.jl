@@ -19,6 +19,7 @@ import ..ReplSession
 import ..ReplPane
 import ..TabSet
 import ..Settings
+import ..RankEntry
 import ..MpiLauncher
 import ..RankSpec: split_command, shell_join
 using ..ReplSession: describe_exit, has_ended, is_started
@@ -90,7 +91,9 @@ Both are read by `route_targets`, and the other rank panes are hidden while a ra
 `show_selection!`). `selected` is the rank that the user has selected with its Select button, or `nothing`
 when no rank has been selected. `select_rank!` and `toggle_rank!` change `selected`, and `targets` with it: while
 `selected` is a rank, `targets` is that rank alone. The two are kept apart because a job with one rank
-has that rank as its only target without any selection.
+has that rank as its only target without any selection. `entry` is the pane-number entry in progress (see
+`RankEntry`), or `nothing`, and `entry_error` is the message that its last Enter or key gave, or `nothing`. Both are
+shown in the tab's bar (see `sync_entry_props!`).
 """
 mutable struct MpiTab
     const nranks::Int
@@ -106,6 +109,8 @@ mutable struct MpiTab
     targets::Set{Int}
     selected::Union{Nothing, Int}
     zoomed::Union{Nothing, Int}
+    entry::Union{Nothing, RankEntry.Entry}
+    entry_error::Union{Nothing, String}
 end
 
 function MpiTab(nranks::Int, command::Vector{String} = String[])
@@ -118,8 +123,10 @@ function MpiTab(nranks::Int, command::Vector{String} = String[])
     props["columns"] = rank_columns(nranks)
     props["zoomed"] = false
     props["command"] = command_display(command)
+    props["entry"] = ""
+    props["entryError"] = ""
     return MpiTab(nranks, command, TabView[], pane_model(), props, :starting, nothing, nothing, nothing, nothing,
-        Set{Int}(), nothing, nothing)
+        Set{Int}(), nothing, nothing, nothing, nothing)
 end
 
 # The command of an MPI tab as the tab shows it. The default command is named as such.
@@ -440,6 +447,8 @@ function register_functions!(win::WindowState)
     QML.qmlfunction("restartMpi", id -> tab_call(tab_id -> restart_mpi!(win, tab_id), win, id, nothing))
     QML.qmlfunction("toggleRank", id -> pane_call(view -> toggle_rank_pane!(win, view), win, id, nothing))
     QML.qmlfunction("toggleZoom", id -> pane_call(view -> toggle_zoom_pane!(win, view), win, id, nothing))
+    QML.qmlfunction("shortcutKey", (id, key, modifiers) ->
+        pane_call(view -> shortcut_key_pane!(win, view, Int(key), Int(modifiers)), win, id, false))
     QML.qmlfunction("openShortcuts", () -> guarded(() -> shortcut_dialog_open!(win), win, "unexpected error"))
     QML.qmlfunction("captureShortcut", (key, modifiers) ->
         guarded(() -> capture_key_result(key, modifiers), win, "error:unexpected error"))
@@ -1094,6 +1103,74 @@ function sync_selection_props!(mpi::MpiTab)
         dimmed == view.props["dimmed"] || (view.props["dimmed"] = dimmed)
     end
     return nothing
+end
+
+# Messages for the outcomes of `RankEntry.key_step` that are errors. The entry stays open after each of them.
+const ENTRY_ERRORS = Dict{Symbol, String}(
+    :invalid => "Type a pane number, then Enter. Escape cancels.",
+    :too_long => "A pane number has at most $(RankEntry.MAX_DIGITS) digits.")
+
+# Set the properties that QML reads for the pane-number entry: the prompt while the entry is in progress, and the
+# error that the last key or Enter gave. Both are empty when there is nothing to show.
+function sync_entry_props!(mpi::MpiTab)
+    entry = mpi.entry
+    prompt = entry === nothing ? "" :
+        "$(Settings.LABELS[entry.action]) pane: $(entry.digits)  (Enter applies, Escape cancels)"
+    prompt == mpi.props["entry"] || (mpi.props["entry"] = prompt)
+    error_text = mpi.entry_error === nothing ? "" : mpi.entry_error
+    error_text == mpi.props["entryError"] || (mpi.props["entryError"] = error_text)
+    return nothing
+end
+
+# The pane that Enter applies the entry to, or the message that says why there is none. `digits` is the number that
+# the entry holds. Pane numbers are the ranks, as the pane labels show them.
+function entry_target(mpi::MpiTab, digits::AbstractString)
+    isempty(digits) && return "Type a pane number before Enter."
+    rank = parse(Int, digits)
+    0 <= rank < mpi.nranks || return "There is no pane $rank. This MPI tab has panes 0 to $(mpi.nranks - 1)."
+    i = findfirst(v -> v.rank == rank, mpi.views)
+    i === nothing && return "Pane $rank has not started yet."
+    return mpi.views[i]
+end
+
+# Apply the entry of `mpi` to its pane, with the Select or Zoom button's function for the entry's action, and leave
+# the entry mode. An entry that names no pane keeps the mode, and shows the reason.
+function apply_entry!(win::WindowState, mpi::MpiTab)
+    entry = mpi.entry
+    target = entry_target(mpi, entry.digits)
+    if target isa String
+        mpi.entry_error = target
+    else
+        entry.action === :select ? toggle_rank_pane!(win, target) : toggle_zoom_pane!(win, target)
+        mpi.entry = nothing
+        mpi.entry_error = nothing
+    end
+    sync_entry_props!(mpi)
+    return nothing
+end
+
+# Called from QML for each key press in a rank pane, before the pane sends it (see Pane.qml). A Select or Zoom
+# shortcut starts the pane-number entry of its MPI tab, and while the entry is in progress every key is handled here.
+# Returns true when the key was handled, so that no rank receives it. A pane of a REPL tab handles no key.
+function shortcut_key_pane!(win::WindowState, view::TabView, key::Integer, modifiers::Integer)
+    mpi = mpi_tab_of(win, view)
+    mpi === nothing && return false
+    return shortcut_key!(win, mpi, key, modifiers)
+end
+
+# Handle a key press in the MPI tab `mpi` (see `shortcut_key_pane!`). Returns whether the key was handled.
+function shortcut_key!(win::WindowState, mpi::MpiTab, key::Integer, modifiers::Integer)
+    action = Settings.shortcut_action(key, modifiers, win.shortcuts)
+    next, outcome = RankEntry.key_step(mpi.entry, key, modifiers, action)
+    outcome === :pass && return false
+    if outcome === :apply
+        apply_entry!(win, mpi)
+        return true
+    end
+    mpi.entry = next
+    mpi.entry_error = get(ENTRY_ERRORS, outcome, nothing)
+    sync_entry_props!(mpi)
+    return true
 end
 
 # Deliver input from the focused pane `view`, by calling `send(target)` for each pane that receives it.

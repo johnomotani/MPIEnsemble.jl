@@ -133,6 +133,12 @@ Rectangle {
     }
 
     Keys.onPressed: function (event) {
+        // In an MPI tab, the Select and Zoom shortcuts and the pane-number entry are handled by Julia. A key that
+        // Julia handles is not sent to any rank.
+        if (rankPane && Julia.shortcutKey(pane.paneId, event.key, event.modifiers)) {
+            event.accepted = true
+            return
+        }
         // After a REPL has ended, Return restarts it. Other keys are not sent. A rank cannot be restarted.
         if (!rankPane && props.ended && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
             Julia.restartSession(pane.paneId)

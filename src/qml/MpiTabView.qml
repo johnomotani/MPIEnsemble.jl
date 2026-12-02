@@ -16,6 +16,10 @@ import jlqml
 // for confirmation; Julia then kills the job, and the rank panes keep their output. Once the job has ended, a
 // Restart MPI button starts it again in the same panes. While a rank is zoomed (`mpiProps.zoomed`), the grid has
 // one column, so that the zoomed pane fills it, and the other rank panes are hidden (`zoomHidden`).
+//
+// The Select and Zoom shortcuts, and the pane-number entry that follows them, are handled by Julia in the rank
+// pane that has the focus (Pane.qml, `Julia.shortcutKey`; see Gui.jl). The entry's prompt is shown in the bar
+// above the grid.
 Item {
     id: mpiTab
 
@@ -35,6 +39,19 @@ Item {
         var cell = mpiRepeater.itemAt(mpiTab.focusIndex)
         if (cell)
             cell.forceActiveFocus()
+    }
+
+    // Gives the focus to the first rank pane that is shown. Called when the focused pane is hidden by a zoom, so that
+    // the focus never rests on a hidden pane, which Julia would refuse to take keys for.
+    function focusShown() {
+        for (var i = 0; i < mpiRepeater.count; i++) {
+            var cell = mpiRepeater.itemAt(i)
+            if (cell && cell.visible) {
+                mpiTab.focusIndex = i
+                cell.forceActiveFocus()
+                return
+            }
+        }
     }
 
     onVisibleChanged: focusCurrent()
@@ -83,17 +100,23 @@ Item {
             // Leaves room for the buttons, which are at most 112 pixels wide and 12 pixels from the note.
             anchors.rightMargin: 124
             anchors.verticalCenter: parent.verticalCenter
-            text: mpiTab.mpiProps.message
+            // While the pane-number entry is open, the bar shows its prompt, and then the error of its last key.
+            text: mpiTab.mpiProps.entry !== ""
+                ? mpiTab.mpiProps.entry + (mpiTab.mpiProps.entryError !== "" ? "  " + mpiTab.mpiProps.entryError : "")
+                : mpiTab.mpiProps.message
             elide: Text.ElideRight
-            color: mpiTab.mpiProps.messageFailed || mpiTab.mpiProps.status === "killed" ? "#f7768e" : "#a9b1d6"
+            color: mpiTab.mpiProps.entryError !== "" || mpiTab.mpiProps.messageFailed
+                || mpiTab.mpiProps.status === "killed" ? "#f7768e" : "#a9b1d6"
             font.pixelSize: 13
         }
 
+        // The buttons take no keyboard focus, so that the focus stays in a rank pane, where the shortcuts are read.
         Controls.Button {
             id: killButton
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             visible: mpiTab.mpiProps.killable
+            focusPolicy: Qt.NoFocus
             text: "Kill MPI"
             implicitWidth: 96
             implicitHeight: 28
@@ -118,6 +141,7 @@ Item {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             visible: mpiTab.mpiProps.status === "killed" || mpiTab.mpiProps.status === "ended"
+            focusPolicy: Qt.NoFocus
             text: "Restart MPI"
             implicitWidth: 112
             implicitHeight: 28
@@ -165,6 +189,10 @@ Item {
                 onActiveFocusChanged: {
                     if (activeFocus)
                         mpiTab.focusIndex = index
+                }
+                onVisibleChanged: {
+                    if (!visible && index === mpiTab.focusIndex)
+                        mpiTab.focusShown()
                 }
             }
         }

@@ -277,3 +277,150 @@ end
         end
     end
 end
+
+@testset "MPI shortcuts: Reset clears one selected rank, and typing then reaches every rank" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, RS_NRANKS; launch_options = MT_OPTIONS)
+        try
+            mpi = rs_start!(win)
+            @test rs_press(win, RS_F1) && rs_enter_number(win, "3")
+            @test mpi.selected == Set([3])
+            @test mpi.props["canReset"] == true
+            # Reset acts at once, with no pane number, and the key is handled, so no rank receives it.
+            @test rs_press(win, RS_F3) === true
+            @test isempty(mpi.selected)
+            @test mpi.entry === nothing
+            @test mpi.props["canReset"] == false
+            @test mpi.props["routing"] == ""
+            @test [v.props["selected"] for v in mpi.views] == fill(false, RS_NRANKS)
+            @test [v.props["dimmed"] for v in mpi.views] == fill(false, RS_NRANKS)
+            @test MT_GUI.key_input!(win, mpi.views[1], 0, "reset-typed", 0) === true
+            mt_run_until(() -> mt_all_show(mpi.views, "reset-typed"), win)
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+end
+
+@testset "MPI shortcuts: Reset clears several selected ranks, and a paste then reaches every rank" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, RS_NRANKS; launch_options = MT_OPTIONS)
+        try
+            mpi = rs_start!(win)
+            @test rs_press(win, RS_F1) && rs_enter_number(win, "1")
+            @test rs_press(win, RS_F1) && rs_enter_number(win, "10")
+            @test mpi.selected == Set([1, 10])
+            @test rs_press(win, RS_F3) === true
+            @test isempty(mpi.selected)
+            @test mpi.props["routing"] == ""
+            @test [v.props["dimmed"] for v in mpi.views] == fill(false, RS_NRANKS)
+            @test MT_GUI.paste_input!(win, mpi.views[1], "reset-pasted") === true
+            mt_run_until(() -> mt_all_show(mpi.views, "reset-pasted"), win)
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+end
+
+@testset "MPI shortcuts: Reset during a pane-number entry cancels it and clears the selection" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, RS_NRANKS; launch_options = MT_OPTIONS)
+        try
+            mpi = rs_start!(win)
+            @test rs_press(win, RS_F1) && rs_enter_number(win, "2")
+            @test mpi.selected == Set([2])
+            # Start a Zoom entry with a digit typed, then press Reset: the entry ends, and so does the selection.
+            @test rs_press(win, RS_F2) && rs_press(win, rs_digit(5))
+            @test mpi.entry == MPIEnsemble.RankEntry.Entry(:zoom, "5")
+            @test rs_press(win, RS_F3) === true
+            @test mpi.entry === nothing
+            @test mpi.entry_error === nothing
+            @test mpi.props["entry"] == ""
+            @test mpi.props["entryError"] == ""
+            @test isempty(mpi.selected)
+            @test mpi.zoomed === nothing
+            # The digit that followed is no longer part of an entry, so it reaches the pane as typed input.
+            @test rs_press(win, rs_digit(5)) === false
+            @test mpi.entry === nothing
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+end
+
+@testset "MPI shortcuts: Reset during a zoom ends the zoom and keeps the selection, then clears it" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, RS_NRANKS; launch_options = MT_OPTIONS)
+        try
+            mpi = rs_start!(win)
+            @test rs_press(win, RS_F1) && rs_enter_number(win, "3")
+            @test rs_press(win, RS_F2) && rs_enter_number(win, "5")
+            @test mpi.zoomed == 5
+            @test mpi.selected == Set([3])
+            @test rs_press(win, RS_F3) === true
+            @test mpi.zoomed === nothing
+            @test mpi.selected == Set([3])
+            @test mpi.props["routing"] == "Input goes to pane 3"
+            @test [v.props["zoomHidden"] for v in mpi.views] == fill(false, RS_NRANKS)
+            @test rs_press(win, RS_F3) === true
+            @test isempty(mpi.selected)
+            @test mpi.props["canReset"] == false
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+end
+
+@testset "MPI shortcuts: Reset with nothing selected is harmless and gives no error" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, RS_NRANKS; launch_options = MT_OPTIONS)
+        try
+            mpi = rs_start!(win)
+            @test isempty(mpi.selected)
+            @test rs_press(win, RS_F3) === true
+            @test isempty(mpi.selected)
+            @test mpi.entry === nothing
+            @test mpi.props["entryError"] == ""
+            @test mpi.props["routing"] == ""
+            @test mpi.props["canReset"] == false
+            @test [v.props["dimmed"] for v in mpi.views] == fill(false, RS_NRANKS)
+            # Repeated presses change nothing.
+            @test rs_press(win, RS_F3) === true
+            @test isempty(mpi.selected)
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+end
+
+@testset "MPI shortcuts: a changed Reset shortcut applies, and the default F3 no longer resets" begin
+    root = mktempdir()
+    @assert Base.current_project(root) === nothing
+    global_file = joinpath(root, "config", "mpiensemble.toml")
+    locations = MPIEnsemble.Settings.Locations(global_file = global_file,
+        project = MPIEnsemble.Settings.LocalProject(nothing, "test: no project"))
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, RS_NRANKS; launch_options = MT_OPTIONS, locations = locations)
+        try
+            mpi = rs_start!(win)
+            mkpath(dirname(global_file))
+            write(global_file, "[shortcuts]\nreset = \"Ctrl+R\"\n")
+            MT_GUI.reload_shortcuts!(win)
+            @test rs_press(win, RS_F1) && rs_enter_number(win, "4")
+            @test mpi.selected == Set([4])
+            # F3 is no longer a shortcut, so it is not handled, and the selection stays.
+            @test rs_press(win, RS_F3) === false
+            @test mpi.selected == Set([4])
+            @test rs_press(win, 0x52, RS_CTRL) === true
+            @test isempty(mpi.selected)
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+end

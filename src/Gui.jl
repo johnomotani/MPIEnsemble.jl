@@ -86,7 +86,7 @@ turns the result into panes and state (see `finish_launch!`), so the task itself
 `command` is the command that each rank runs, as arguments with the executable first, or empty for the default
 command (see `MpiLauncher.launch`). It is kept for restarts. `props["command"]` shows it in the tab.
 `selected` is the set of ranks whose Select boxes are checked; `toggle_rank!` adds or removes a rank, and
-Input from the focused pane goes to the selected ranks, or to every rank when none is
+`reset_selection!` clears it, or ends a zoom when one is active. Input from the focused pane goes to the selected ranks, or to every rank when none is
 selected (see `route_targets`). `zoomed` is
 the rank that alone receives input and is shown, or `nothing`, and the other rank panes are hidden while a rank is
 zoomed (see `show_selection!`). A zoom does not change `selected`, which takes effect when the zoom ends. The
@@ -124,6 +124,7 @@ function MpiTab(nranks::Int, command::Vector{String} = String[])
     props["entry"] = ""
     props["entryError"] = ""
     props["routing"] = ""
+    props["canReset"] = false
     return MpiTab(nranks, command, TabView[], pane_model(), props, :starting, nothing, nothing, nothing, nothing,
         Set{Int}(), nothing, nothing, nothing)
 end
@@ -446,6 +447,7 @@ function register_functions!(win::WindowState)
     QML.qmlfunction("restartMpi", id -> tab_call(tab_id -> restart_mpi!(win, tab_id), win, id, nothing))
     QML.qmlfunction("toggleRank", id -> pane_call(view -> toggle_rank_pane!(win, view), win, id, nothing))
     QML.qmlfunction("toggleZoom", id -> pane_call(view -> toggle_zoom_pane!(win, view), win, id, nothing))
+    QML.qmlfunction("resetSelection", id -> tab_call(tab_id -> reset_selection_tab!(win, tab_id), win, id, nothing))
     QML.qmlfunction("shortcutKey", (id, key, modifiers) ->
         pane_call(view -> shortcut_key_pane!(win, view, Int(key), Int(modifiers)), win, id, false))
     QML.qmlfunction("openShortcuts", () -> guarded(() -> shortcut_dialog_open!(win), win, "unexpected error"))
@@ -1049,6 +1051,28 @@ function routing_text(mpi::MpiTab)
     return "Input goes to panes " * join(labels[1:(end - 1)], ", ") * " and " * labels[end]
 end
 
+# Reset an MPI tab, as the Reset button and the Reset shortcut do. While a rank is zoomed, the zoom ends and the
+# selection is left as it is, so that input goes to the selected ranks again. Otherwise the selection is cleared,
+# so that input goes to every rank. Clearing an empty selection does nothing.
+function reset_selection!(win::WindowState, mpi::MpiTab)
+    if mpi.zoomed !== nothing
+        mpi.zoomed = nothing
+        show_selection!(win)
+    else
+        empty!(mpi.selected)
+    end
+    sync_selection_props!(mpi)
+    return nothing
+end
+
+# Reset the MPI tab `id` (see `reset_selection!`). Throws if tab `id` is not an MPI tab.
+function reset_selection_tab!(win::WindowState, id::Int)
+    tab = win.tabs.tabs[TabSet.index_of(win.tabs, id)]
+    tab.kind === :mpi || error("tab $id is not an MPI tab, so it has no selection to reset")
+    reset_selection!(win, tab.state)
+    return nothing
+end
+
 # Zoom the rank `rank` of an MPI tab, so that it alone receives input and is shown. Throws if `rank` is not a
 # rank of the job, or has no pane in the tab yet.
 function zoom_rank!(mpi::MpiTab, rank::Integer)
@@ -1096,6 +1120,7 @@ end
 # Set the properties that QML reads for the selection. `selected` is true for the pane of a rank in
 # `mpi.selected`, which shows its Select button as checked. `dimmed` is true for a pane that does not receive
 # input from the focused pane (see `route_targets`). `routing` is the bar's text (see `routing_text`).
+# `canReset` is true while a rank is selected or zoomed, which enables the Reset button.
 function sync_selection_props!(mpi::MpiTab)
     receivers = Set(v.rank for v in route_targets(mpi))
     for view in mpi.views
@@ -1106,6 +1131,8 @@ function sync_selection_props!(mpi::MpiTab)
     end
     routing = routing_text(mpi)
     routing == mpi.props["routing"] || (mpi.props["routing"] = routing)
+    can_reset = !isempty(mpi.selected) || mpi.zoomed !== nothing
+    can_reset == mpi.props["canReset"] || (mpi.props["canReset"] = can_reset)
     return nothing
 end
 
@@ -1155,7 +1182,7 @@ end
 
 # Called from QML for each key press in a rank pane, before the pane sends it (see Pane.qml). A Select or Zoom
 # shortcut starts the pane-number entry of its MPI tab, and while the entry is in progress every key is handled here.
-# Returns true when the key was handled, so that
+# The Reset shortcut resets the selection at once (see `shortcut_key!`). Returns true when the key was handled, so that
 # no rank receives it. A pane of a REPL tab handles no key.
 function shortcut_key_pane!(win::WindowState, view::TabView, key::Integer, modifiers::Integer)
     mpi = mpi_tab_of(win, view)
@@ -1164,8 +1191,17 @@ function shortcut_key_pane!(win::WindowState, view::TabView, key::Integer, modif
 end
 
 # Handle a key press in the MPI tab `mpi` (see `shortcut_key_pane!`). Returns whether the key was handled.
+# The Reset shortcut is handled here, not by `RankEntry`: it cancels the entry in progress, if any, and clears the
+# selection, whether or not anything is selected.
 function shortcut_key!(win::WindowState, mpi::MpiTab, key::Integer, modifiers::Integer)
     action = Settings.shortcut_action(key, modifiers, win.shortcuts)
+    if action === :reset
+        mpi.entry = nothing
+        mpi.entry_error = nothing
+        sync_entry_props!(mpi)
+        reset_selection!(win, mpi)
+        return true
+    end
     next, outcome = RankEntry.key_step(mpi.entry, key, modifiers, action)
     outcome === :pass && return false
     if outcome === :apply

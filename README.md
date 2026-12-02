@@ -1,5 +1,7 @@
 # MPIEnsemble.jl
 
+[![codecov](https://codecov.io/github/johnomotani/MPIEnsemble.jl/graph/badge.svg?token=0C9P9NW77H)](https://codecov.io/github/johnomotani/MPIEnsemble.jl)
+
 A window of per-rank terminal panes for interactive MPI work in Julia. Linux
 only; requires Julia 1.13 or later.
 

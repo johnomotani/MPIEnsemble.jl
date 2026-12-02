@@ -179,6 +179,17 @@ and 3". While a rank is zoomed, input goes to that rank alone, and the bar says 
 while zoomed takes effect when the zoom ends. A selected rank keeps its place in the selection when it ends or its
 job is killed, and it receives input again after the job is restarted.
 
+The Mode menu applies to the selected tab, and is disabled when that is a serial REPL tab or no tab is open. Each MPI
+tab has its own mode, which is either "Separate panes", the default, with one pane for each rank as described above,
+or "Combined output". The checked item shows the mode of the selected tab. In Combined output, only the pane of the
+primary rank is shown, filling the grid, and typed input and pastes go to every rank, whatever the selection and the
+zoom are; the bar says so. The other ranks' panes are hidden, not closed: they keep receiving and keeping their output,
+and it is shown again in Separate panes. The selection and the zoom are kept while the mode is Combined output, and
+apply again when it returns to Separate panes.
+The "Primary rank" item of the Mode menu opens a dialog with a rank number, 0 by default, and it shows the current
+primary rank. A number that is not a whole number, or not a rank of the tab, is refused with a message, and the
+primary rank stays as it was. Each MPI tab has its own primary rank.
+
 Programs in the window can ask the terminal for its cursor position, its screen size or its device
 attributes, and the window answers, so a program that waits for the reply does not stall. Those replies
 are not typed input: they do not scroll the pane or clear a selection.

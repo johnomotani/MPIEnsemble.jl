@@ -44,6 +44,11 @@ Controls.ApplicationWindow {
         id: settingsDialog
     }
 
+    // Asks for the primary rank of the selected MPI tab, from the Mode menu (see PrimaryRankDialog.qml).
+    PrimaryRankDialog {
+        id: primaryRankDialog
+    }
+
     Component.onCompleted: {
         if (windowProps.askLaunch)
             launchDialog.open()
@@ -64,7 +69,7 @@ Controls.ApplicationWindow {
         property color textColor: "#c0caf5"
 
         contentItem: Text {
-            leftPadding: 12
+            leftPadding: entry.checkable ? 28 : 12
             rightPadding: 12
             verticalAlignment: Text.AlignVCenter
             text: entry.text
@@ -119,7 +124,39 @@ Controls.ApplicationWindow {
                 onTriggered: settingsDialog.open()
             }
         }
-        PlaceholderMenu { menuTitle: "Mode" }
+        // The display mode of the selected MPI tab. The items are disabled for a serial REPL tab, or with no tab.
+        // The checked item shows the tab's mode, which Julia sets (`windowProps.mode`). A click toggles an item's own
+        // check, so the item binds `checked` to the mode again after asking Julia to change it.
+        DarkMenu {
+            title: "Mode"
+
+            MenuEntry {
+                text: "Separate panes"
+                checkable: true
+                enabled: windowProps.modeEnabled
+                checked: windowProps.mode === "separate"
+                onTriggered: {
+                    Julia.setMode(win.selectedId, "separate")
+                    checked = Qt.binding(() => windowProps.mode === "separate")
+                }
+            }
+            MenuEntry {
+                text: "Combined output"
+                checkable: true
+                enabled: windowProps.modeEnabled
+                checked: windowProps.mode === "combined"
+                onTriggered: {
+                    Julia.setMode(win.selectedId, "combined")
+                    checked = Qt.binding(() => windowProps.mode === "combined")
+                }
+            }
+            Controls.MenuSeparator {}
+            MenuEntry {
+                text: "Primary rank (" + windowProps.primaryRank + ")..."
+                enabled: windowProps.modeEnabled
+                onTriggered: primaryRankDialog.open()
+            }
+        }
         PlaceholderMenu { menuTitle: "Rearrange" }
     }
 

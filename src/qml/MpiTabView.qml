@@ -14,7 +14,7 @@ import jlqml
 //
 // The view has a Kill MPI button, which is enabled while the job can be killed. It opens KillDialog, which asks
 // for confirmation; Julia then kills the job, and the rank panes keep their output. Once the job has ended, a
-// Restart MPI button starts it again in the same panes. While a rank is zoomed (`mpiProps.zoomed`), the grid has
+// Restart MPI button starts it again in the same panes. While one rank is shown alone, zoomed or as the primary rank of the combined mode (`mpiProps.single`), the grid has
 // one column, so that the zoomed pane fills it, and the other rank panes are hidden (`zoomHidden`).
 //
 // The Select, Zoom and Reset shortcuts, and the pane-number entry that follows the first two, are handled by Julia
@@ -199,7 +199,7 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         visible: mpiTab.mpiProps.panes
-        columns: mpiTab.mpiProps.zoomed ? 1 : mpiTab.mpiProps.columns
+        columns: mpiTab.mpiProps.single ? 1 : mpiTab.mpiProps.columns
         rowSpacing: 8
         columnSpacing: 8
         uniformCellWidths: true

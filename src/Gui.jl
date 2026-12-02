@@ -304,6 +304,27 @@ function end_text(view::TabView)
         "Restarting needs the whole MPI job to restart."
 end
 
+# Julia runs the finalizers of the property maps when the process exits. A finalizer deletes the map's keys,
+# and deleting a key clears the QML property that reads it, so the bindings that are still in the engine would
+# evaluate against cleared values. Destroying the engine before the finalizers run leaves no bindings to evaluate.
+const QML_TEARDOWN_REGISTERED = Ref(false)
+
+function register_qml_teardown!()
+    QML_TEARDOWN_REGISTERED[] && return nothing
+    QML_TEARDOWN_REGISTERED[] = true
+    atexit(destroy_qml_engine)
+    return nothing
+end
+
+# The shutdown sequence that QML.jl's `exec_async` runs when its event loop ends.
+function destroy_qml_engine()
+    QML.quit(QML.get_qmlengine())
+    QML.quit()
+    QML.cleanup()
+    QML.process_events()
+    return nothing
+end
+
 """
     run_single_repl(; startup_input = "", tall_rows = nothing, rank_count = nothing, command = String[])
 
@@ -396,6 +417,7 @@ function run_single_repl(; startup_input::AbstractString = "", tall_rows = nothi
     try
         QML.loadqml(QML_MAIN; tabModel = win.tab_rows, replModel = win.repl_panes, mpiTabs = win.mpi_tabs,
             windowProps = win.props)
+        register_qml_teardown!()
         open_startup_tab!(win)
         run_loop!(win)
     finally

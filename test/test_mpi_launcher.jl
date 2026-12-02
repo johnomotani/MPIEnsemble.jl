@@ -483,8 +483,12 @@ end
     @test rank_load_path("@:@stdlib:/my/env", shim) == "@:@stdlib:/my/env"
     @test rank_load_path("@:@stdlib:/my/env", []) == "@:@stdlib:/my/env"
     @test rank_load_path("/depot/environments/apps/MPIEnsemble", shim) === nothing
-    # Only the path as the shim writes it, after normpath, is removed: a trailing slash makes another path.
-    @test rank_load_path("/depot/environments/apps/MPIEnsemble/", shim) == "/depot/environments/apps/MPIEnsemble/"
+    # A trailing separator, or a redundant component, does not make another path.
+    @test rank_load_path("/depot/environments/apps/MPIEnsemble/", shim) === nothing
+    @test rank_load_path("/home/user/checkout/", shim) === nothing
+    @test rank_load_path("/home/user/./checkout/:@:/my/env/", shim) == "@:/my/env/"
+    @test rank_load_path("/home/user/checkout2/", shim) == "/home/user/checkout2/"
+    @test rank_load_path("/", ["/"]) === nothing
     @test rank_load_path("/home/user/checkout:/depot/environments/apps/MPIEnsemble", shim) === nothing
     @test rank_load_path("/my/env:/depot/environments/apps/MPIEnsemble", shim) == "/my/env"
     @test rank_load_path("/depot/environments/apps/MPIEnsemble:@:/my/env", shim) == "@:/my/env"
@@ -498,6 +502,8 @@ end
         ("@:@stdlib:/my/env", "'@:@stdlib:/my/env'"),
         (app_dir, "'unset'"),
         (app_dir * ":/my/env", "'/my/env'"),
+        (app_dir * "/", "'unset'"),
+        (pkgdir(MPIEnsemble) * "/", "'unset'"),
     )
     with_runtime() do
         for (value, expected) in cases
@@ -507,6 +513,32 @@ end
                     @test load_path_report(only(job.ranks)) == "JULIA_LOAD_PATH " * expected * "\r\n"
                 finally
                     shutdown!(job)
+                end
+            end
+        end
+    end
+end
+
+# `pkg> app develop` writes the package directory, with a trailing slash, as the whole JULIA_LOAD_PATH. A rank that
+# inherited it would have no project in its LOAD_PATH, so `julia --project` could not load the project's package.
+@testset "a rank under the app shim's JULIA_LOAD_PATH loads the package of the directory's project" begin
+    with_runtime() do
+        mktempdir() do root
+            mkpath(joinpath(root, "src"))
+            write(joinpath(root, "Project.toml"),
+                "name = \"RankDummy\"\nuuid = \"5d5b0d6e-0b59-4a5e-9b42-0a1f3a6c0d12\"\nversion = \"0.1.0\"\n")
+            write(joinpath(root, "src", "RankDummy.jl"), "module RankDummy\nanswer() = 42\nend\n")
+            julia = joinpath(Sys.BINDIR, Base.julia_exename())
+            code = "using RankDummy; println(\"ANSWER \", RankDummy.answer())"
+            cd(root) do
+                withenv("JULIA_LOAD_PATH" => pkgdir(MPIEnsemble) * "/", "JULIA_PROJECT" => nothing) do
+                    job = launch(1, 24, 120; launcher = FAKE_LAUNCHER, timeout = REPL_TIMEOUT,
+                        command = [julia, "--startup-file=no", "--project", "-e", code])
+                    try
+                        @test occursin("ANSWER 42", read_until(only(job.ranks), "ANSWER 42"; timeout = 120))
+                    finally
+                        shutdown!(job)
+                    end
                 end
             end
         end

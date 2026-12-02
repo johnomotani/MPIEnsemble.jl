@@ -559,8 +559,15 @@ entries are the only ones that are known to come from the shim.
 """
 function app_load_path_entries()
     name = string(nameof(parentmodule(@__MODULE__)))
-    return String[normpath(joinpath(first(DEPOT_PATH), "environments", "apps", name)),
-        normpath(pkgdir(parentmodule(@__MODULE__)))]
+    return String[joinpath(first(DEPOT_PATH), "environments", "apps", name), pkgdir(parentmodule(@__MODULE__))]
+end
+
+# A path in a form in which two spellings of one directory are equal: normalised, without a trailing separator
+# (`pkg> app develop` writes the package directory with one).
+function canonical_entry(path::AbstractString)
+    normalised = normpath(path)
+    stripped = rstrip(normalised, Sys.iswindows() ? ['/', '\\'] : ['/'])
+    return isempty(stripped) ? normalised : String(stripped)
 end
 
 """
@@ -573,13 +580,13 @@ the other entries are kept in their order, so a value set by the user is returne
 An empty `inherited` gives the empty string.
 
 An entry that the user sets to one of `shim_entries` is removed as well, since it cannot be told apart from the
-shim's entry.
+shim's entry. Entries are compared as normalised paths without a trailing separator.
 """
 function rank_load_path(inherited::Union{Nothing, AbstractString}, shim_entries)
     inherited === nothing && return nothing
     isempty(inherited) && return String(inherited)
-    shim = Set(normpath.(shim_entries))
-    kept = [entry for entry in split(inherited, LOAD_PATH_SEPARATOR) if !(normpath(entry) in shim)]
+    shim = Set(canonical_entry.(shim_entries))
+    kept = [entry for entry in split(inherited, LOAD_PATH_SEPARATOR) if !(canonical_entry(entry) in shim)]
     isempty(kept) && return nothing
     return join(kept, LOAD_PATH_SEPARATOR)
 end

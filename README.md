@@ -143,6 +143,16 @@ cancels. A number that names no pane, or no number at all, shows an error in the
 that the number can be corrected. Any other key is refused with a message, and no key typed at the prompt reaches a
 rank. Outside the prompt, a rank pane takes keys as usual. In a serial REPL tab, the shortcuts do nothing.
 
+The Select box at the top right of each rank pane chooses the ranks that receive typed input and pastes. A click
+on it adds the rank to the selection, or removes it when it is already selected; a selected rank's box shows a
+cross. Any number of ranks may be selected. Input from a rank pane then goes to the selected ranks only: their
+panes are the highlighted ones, and the panes that do not receive input are dimmed. With no rank selected, input
+goes to every rank.
+While the selection is not all the ranks, the bar says which panes receive input, such as "Input goes to panes 1
+and 3". While a rank is zoomed, input goes to that rank alone, and the bar says so; a change to the selection made
+while zoomed takes effect when the zoom ends. A selected rank keeps its place in the selection when it ends or its
+job is killed, and it receives input again after the job is restarted.
+
 Programs in the window can ask the terminal for its cursor position, its screen size or its device
 attributes, and the window answers, so a program that waits for the reply does not stall. Those replies
 are not typed input: they do not scroll the pane or clear a selection.

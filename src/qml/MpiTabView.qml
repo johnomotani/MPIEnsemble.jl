@@ -17,9 +17,9 @@ import jlqml
 // Restart MPI button starts it again in the same panes. While a rank is zoomed (`mpiProps.zoomed`), the grid has
 // one column, so that the zoomed pane fills it, and the other rank panes are hidden (`zoomHidden`).
 //
-// The Select and Zoom shortcuts, and the pane-number entry that follows them, are handled by Julia in the rank
-// pane that has the focus (Pane.qml, `Julia.shortcutKey`; see Gui.jl). The entry's prompt is shown in the bar
-// above the grid.
+// The Select and Zoom shortcuts, and the pane-number entry that follows the first two, are handled by Julia
+// in the rank pane that has the focus (Pane.qml, `Julia.shortcutKey`; see Gui.jl). The entry's prompt is shown in the
+// bar above the grid.
 Item {
     id: mpiTab
 
@@ -97,13 +97,14 @@ Item {
             id: barMessage
             anchors.left: parent.left
             anchors.right: parent.right
-            // Leaves room for the buttons, which are at most 112 pixels wide and 12 pixels from the note.
+            // Leaves room for Kill MPI or Restart MPI (at most 112 pixels wide) and a gap of 12 pixels.
             anchors.rightMargin: 124
             anchors.verticalCenter: parent.verticalCenter
             // While the pane-number entry is open, the bar shows its prompt, and then the error of its last key.
+            // Otherwise it shows the job's message, or else which ranks receive input while they are not all.
             text: mpiTab.mpiProps.entry !== ""
                 ? mpiTab.mpiProps.entry + (mpiTab.mpiProps.entryError !== "" ? "  " + mpiTab.mpiProps.entryError : "")
-                : mpiTab.mpiProps.message
+                : (mpiTab.mpiProps.message !== "" ? mpiTab.mpiProps.message : mpiTab.mpiProps.routing)
             elide: Text.ElideRight
             color: mpiTab.mpiProps.entryError !== "" || mpiTab.mpiProps.messageFailed
                 || mpiTab.mpiProps.status === "killed" ? "#f7768e" : "#a9b1d6"

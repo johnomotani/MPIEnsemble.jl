@@ -3,6 +3,8 @@
 
 const RS_F1 = MPIEnsemble.KeyMap.KEY_F1
 const RS_F2 = MPIEnsemble.KeyMap.KEY_F1 + 1
+const RS_F3 = MPIEnsemble.KeyMap.KEY_F1 + 2
+const RS_CTRL = MPIEnsemble.KeyMap.MOD_CTRL
 const RS_RETURN = MPIEnsemble.KeyMap.KEY_RETURN
 const RS_ESCAPE = MPIEnsemble.KeyMap.KEY_ESCAPE
 const RS_BACKSPACE = MPIEnsemble.KeyMap.KEY_BACKSPACE
@@ -48,8 +50,7 @@ rs_bar(mpi) = mpi.props["entry"] == "" ? "" : mpi.props["entry"] * (mpi.props["e
             @test occursin("Select pane: 3  (Enter applies", mpi.props["entry"])
             @test rs_press(win, RS_RETURN)
             # The same state as the Select button of pane 3 gives.
-            @test mpi.selected == 3
-            @test mpi.targets == Set([3])
+            @test mpi.selected == Set([3])
             @test mpi.entry === nothing
             @test mpi.props["entry"] == ""
             @test mpi.props["entryError"] == ""
@@ -57,9 +58,32 @@ rs_bar(mpi) = mpi.props["entry"] == "" ? "" : mpi.props["entry"] * (mpi.props["e
             @test [v.props["dimmed"] for v in mpi.views] == [i != 3 for i in 0:(RS_NRANKS - 1)]
             # The same shortcut sequence toggles it again, which clears the selection.
             @test rs_press(win, RS_F1) && rs_press(win, rs_digit(3)) && rs_press(win, RS_RETURN)
-            @test mpi.selected === nothing
-            @test mpi.targets == Set(0:(RS_NRANKS - 1))
+            @test isempty(mpi.selected)
             @test [v.props["selected"] for v in mpi.views] == fill(false, RS_NRANKS)
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+end
+
+@testset "MPI shortcuts: Select, number, Enter adds or removes a pane from the selection" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, RS_NRANKS; launch_options = MT_OPTIONS)
+        try
+            mpi = rs_start!(win)
+            @test rs_press(win, RS_F1) && rs_enter_number(win, "1")
+            @test rs_press(win, RS_F1) && rs_enter_number(win, "10")
+            @test mpi.selected == Set([1, 10])
+            @test [v.rank for v in MT_GUI.route_targets(mpi)] == [1, 10]
+            @test mpi.props["routing"] == "Input goes to panes 1 and 10"
+            @test [v.props["selected"] for v in mpi.views] == [i in (1, 10) for i in 0:(RS_NRANKS - 1)]
+            @test [v.props["dimmed"] for v in mpi.views] == [!(i in (1, 10)) for i in 0:(RS_NRANKS - 1)]
+
+            # The same sequence for pane 1 removes it, and the other selected pane stays selected.
+            @test rs_press(win, RS_F1) && rs_enter_number(win, "1")
+            @test mpi.selected == Set([10])
+            @test mpi.props["routing"] == "Input goes to pane 10"
             @test win.failure === nothing
         finally
             MT_GUI.shutdown!(win)
@@ -86,7 +110,7 @@ end
             @test [v.props["zoomHidden"] for v in mpi.views] == fill(false, RS_NRANKS)
             # A 2-digit Select number that starts with 1 selects that pane, and not pane 1.
             @test rs_press(win, RS_F1) && rs_enter_number(win, "10")
-            @test mpi.selected == 10
+            @test mpi.selected == Set([10])
             @test win.failure === nothing
         finally
             MT_GUI.shutdown!(win)
@@ -139,7 +163,7 @@ end
             @test mpi.entry_error === nothing
             @test mpi.props["entry"] == ""
             @test mpi.props["entryError"] == ""
-            @test mpi.selected === nothing
+            @test isempty(mpi.selected)
             @test win.failure === nothing
         finally
             MT_GUI.shutdown!(win)
@@ -155,14 +179,14 @@ end
             @test rs_press(win, RS_F1) && rs_press(win, rs_digit(4))
             @test rs_press(win, RS_F1)
             @test mpi.entry === nothing
-            @test mpi.selected === nothing
+            @test isempty(mpi.selected)
             @test rs_press(win, RS_F1) && rs_press(win, rs_digit(4))
             @test rs_press(win, RS_F2)
             @test mpi.entry == MPIEnsemble.RankEntry.Entry(:zoom, "")
             @test occursin("Zoom pane: ", mpi.props["entry"])
             @test rs_enter_number(win, "4")
             @test mpi.zoomed == 4
-            @test mpi.selected === nothing
+            @test isempty(mpi.selected)
             @test win.failure === nothing
         finally
             MT_GUI.shutdown!(win)
@@ -246,7 +270,7 @@ end
             @test rs_press(win, 0x4b, MPIEnsemble.KeyMap.MOD_CTRL) === true
             @test mpi.entry == MPIEnsemble.RankEntry.Entry(:select, "")
             @test rs_enter_number(win, "2")
-            @test mpi.selected == 2
+            @test mpi.selected == Set([2])
             @test win.failure === nothing
         finally
             MT_GUI.shutdown!(win)

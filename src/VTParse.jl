@@ -11,6 +11,10 @@
 # rows are marked as done: they are not shown from the screen, and a write into one is counted as a
 # rewrite by `counters`.
 #
+# `complete_lines` gives the lines that are on the screen above the cursor's line and have not been
+# emitted, in the form that they will have when they are. They are provisional: a later write can
+# still change them.
+#
 # Span indices in `LogLine` are byte ranges into `text`.
 #
 # Not modelled: wide characters (text is correct, cursor columns and wrapping are not), character
@@ -20,7 +24,7 @@ module VTParse
 
 export Terminal, Style, Cell, LogLine, feed!, flush!, take_lines!, resize_screen!, live_line,
     counters, is_alternate, row_finished, row_continues, bracketed_paste, application_cursor, screen_lines,
-    screen_cell, screen_row, pending_rows, cursor_pos, take_replies!,
+    screen_cell, screen_row, pending_rows, cursor_pos, take_replies!, complete_lines, cursor_line_start,
     DEFAULT_STYLE, ATTR_BOLD, ATTR_DIM, ATTR_ITALIC, ATTR_UNDERLINE, ATTR_BLINK, ATTR_REVERSE,
     ATTR_STRIKE
 
@@ -1261,6 +1265,40 @@ function live_line(t::Terminal)
     parts = line_parts(t, s, e)
     any(has_text, parts) || return nothing
     return build_line(parts, t.now_ns)
+end
+
+"""
+    cursor_line_start(t) -> Int
+
+The first screen row of the logical line that holds the cursor, or 1 while the alternate screen is active.
+"""
+cursor_line_start(t::Terminal) = is_alternate(t) ? 1 : line_start(t, t.row)
+
+"""
+    complete_lines(t) -> Vector{LogLine}
+
+The logical lines on the screen that have not been emitted and lie above the cursor's logical line, in
+order, as `flush!` would emit them, with `t_ns` the time of the latest bytes fed. The cursor's line,
+which may still be written to, and anything below it are not included, and nothing is returned while the
+alternate screen is active. The lines can still change, since a write into the screen changes the rows
+it addresses; those that are not changed are emitted in this order, as the first lines of
+`take_lines!`, when they leave the screen.
+"""
+function complete_lines(t::Terminal)
+    lines = LogLine[]
+    is_alternate(t) && return lines
+    stop = line_start(t, t.row)
+    r = 1
+    while r < stop
+        if t.done[r]
+            r += 1
+            continue
+        end
+        e = line_end(t, r)
+        push!(lines, build_line(line_parts(t, r, e), t.now_ns))
+        r = e + 1
+    end
+    return lines
 end
 
 """

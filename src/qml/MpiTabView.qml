@@ -14,8 +14,10 @@ import jlqml
 //
 // The view has a Kill MPI button, which is enabled while the job can be killed. It opens KillDialog, which asks
 // for confirmation; Julia then kills the job, and the rank panes keep their output. Once the job has ended, a
-// Restart MPI button starts it again in the same panes. While a rank is zoomed (`mpiProps.zoomed`), the grid has
-// one column, so that the zoomed pane fills it, and the other rank panes are hidden (`zoomHidden`).
+// Restart MPI button starts it again in the same panes. While one rank is zoomed (`mpiProps.single`), the grid has
+// one column, so that the zoomed pane fills it, and the other rank panes are hidden (`zoomHidden`). While the tab's
+// mode is combined (`mpiProps.combined`), every rank pane is hidden and a CombinedPane over `combinedModel` fills the
+// space of the grid; it takes the keyboard focus.
 //
 // The Select, Zoom and Reset shortcuts, and the pane-number entry that follows the first two, are handled by Julia
 // in the rank pane that has the focus (Pane.qml, `Julia.shortcutKey`; see Gui.jl). The entry's prompt is shown in the
@@ -27,6 +29,7 @@ Item {
     required property int tabId
     required property var rankModel
     required property var mpiProps
+    required property var combinedModel
     required property int selectedId
 
     visible: tabId === selectedId
@@ -37,6 +40,10 @@ Item {
     function focusCurrent() {
         if (!mpiTab.visible)
             return
+        if (mpiTab.mpiProps.combined) {
+            combinedPane.forceActiveFocus()
+            return
+        }
         var cell = mpiRepeater.itemAt(mpiTab.focusIndex)
         if (cell)
             cell.forceActiveFocus()
@@ -45,6 +52,10 @@ Item {
     // Gives the focus to the first rank pane that is shown. Called when the focused pane is hidden by a zoom, so that
     // the focus never rests on a hidden pane, which Julia would refuse to take keys for.
     function focusShown() {
+        if (mpiTab.mpiProps.combined) {
+            combinedPane.forceActiveFocus()
+            return
+        }
         for (var i = 0; i < mpiRepeater.count; i++) {
             var cell = mpiRepeater.itemAt(i)
             if (cell && cell.visible) {
@@ -56,6 +67,10 @@ Item {
     }
 
     onVisibleChanged: focusCurrent()
+
+    // The panes that the mode shows are visible only after the properties settle.
+    readonly property bool combined: mpiProps.combined
+    onCombinedChanged: Qt.callLater(mpiTab.focusCurrent)
 
     // Asks for confirmation before the job of this tab is killed. It is opened by the Kill MPI button.
     KillDialog {
@@ -198,8 +213,8 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        visible: mpiTab.mpiProps.panes
-        columns: mpiTab.mpiProps.zoomed ? 1 : mpiTab.mpiProps.columns
+        visible: mpiTab.mpiProps.panes && !mpiTab.mpiProps.combined
+        columns: mpiTab.mpiProps.single ? 1 : mpiTab.mpiProps.columns
         rowSpacing: 8
         columnSpacing: 8
         uniformCellWidths: true
@@ -227,5 +242,17 @@ Item {
                 }
             }
         }
+    }
+
+    CombinedPane {
+        id: combinedPane
+        anchors.top: mpiBar.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        visible: mpiTab.visible && mpiTab.mpiProps.panes && mpiTab.mpiProps.combined
+        tabId: mpiTab.tabId
+        rowModel: mpiTab.combinedModel
+        title: mpiTab.mpiProps.combinedTitle
     }
 }

@@ -47,6 +47,48 @@ end
     @test entry_texts(log) == [(:line, 1, "a"), (:line, 1, "b"), (:line, 1, "c")]
 end
 
+@testset "tail: complete lines on the screen, and what becomes of them" begin
+    log = LL.RankLog(2)
+    @test isempty(LL.tail_lines(log))
+    term = LL.begin_session!(log, 1, 4, 80)
+    LL.feed_output!(log, term, bytes_of("julia> 1+1\r\n"), 10)
+    v0 = LL.read_from(log, 0, 10).version
+    @test [e.text for e in LL.tail_lines(log)] == ["julia> 1+1"]
+    @test only(LL.tail_lines(log)).t_ns == 10 && only(LL.tail_lines(log)).rank == 2
+    @test length(log) == 0
+    LL.feed_output!(log, term, bytes_of("2\r\n"), 20)
+    @test [(e.text, e.t_ns) for e in LL.tail_lines(log)] == [("julia> 1+1", 10), ("2", 20)]
+    # A line that is changed keeps the time at which it was first complete.
+    LL.feed_output!(log, term, bytes_of("\e[2;1H3\e[3;1H"), 25)
+    @test [(e.text, e.t_ns) for e in LL.tail_lines(log)] == [("julia> 1+1", 10), ("3", 20)]
+    # Lines that leave the screen become entries, with the time they were first complete, and are not
+    # repeated in the tail. The lines that were never in the tail take the time of the bytes that moved them.
+    LL.feed_output!(log, term, bytes_of("\r\nx\r\ny\r\nz\r\n"), 30)
+    @test entry_texts(log) == [(:line, 1, "julia> 1+1"), (:line, 1, "3"), (:line, 1, "")]
+    @test [e.t_ns for e in LL.window(log, 1:3)] == [10, 20, 30]
+    @test [(e.text, e.t_ns) for e in LL.tail_lines(log)] == [("x", 30), ("y", 30), ("z", 30)]
+    r = LL.read_from(log, 1, 5)
+    @test [e.text for e in r.entries] == ["3", ""]
+    @test r.length == 3 && r.version > v0
+    @test [e.text for e in r.tail] == ["x", "y", "z"]
+    @test LL.read_from(log, 3, 5).entries == LL.LogEntry[]
+    @test LL.read_from(log, 0, 0).entries == LL.LogEntry[]
+    @test_throws "outside the log of rank 2" LL.read_from(log, 4, 1)
+    @test_throws "must not be negative" LL.read_from(log, 0, -1)
+    # The version changes with the tail, and does not otherwise.
+    v = LL.read_from(log, 3, 0).version
+    @test LL.read_from(log, 3, 0).version == v
+    LL.feed_output!(log, term, bytes_of("w\r\n"), 40)
+    @test LL.read_from(log, 3, 0).version != v
+    # At the end of the session the tail is part of the log, and the tail is empty.
+    before = [e.text for e in LL.tail_lines(log)]
+    @test before == ["y", "z", "w"]
+    LL.end_session!(log, term, 50)
+    @test isempty(LL.tail_lines(log))
+    @test [e.text for e in LL.window(log, (length(log) - 2):length(log))] == before
+    @test [e.t_ns for e in LL.window(log, (length(log) - 2):length(log))] == [30, 30, 40]
+end
+
 @testset "restart flushes a row with text and appends a restart entry" begin
     log = LL.RankLog(0)
     t1 = LL.begin_session!(log, 1, 24, 80)

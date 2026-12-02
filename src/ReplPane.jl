@@ -27,8 +27,9 @@ is `nothing` or the number of rows for the terminal and the screen model (see `G
 
     State(connection::MpiLauncher.RankConnection, rows, cols; changed = () -> nothing)
 
-The log, pane and REPL of one MPI rank, whose julia is reached over `connection`. `rows` and `cols` are the
-terminal size the launcher gave the rank. Its session is restarted over a new connection (see `restart!`).
+The log, pane and REPL of one MPI rank, whose julia is reached over `connection`. The log is that of the
+connection's rank. `rows` and `cols` are the terminal size the launcher gave the rank. Its session is restarted
+over a new connection (see `restart!`).
 
 `changed` is called with no arguments when the pane's rows are refilled while the tab is visible, so
 that the caller can publish them. `visible` is false until `set_visible!` says otherwise, and no
@@ -55,7 +56,7 @@ end
 
 function State(connection::MpiLauncher.RankConnection, rows::Integer, cols::Integer;
         changed = () -> nothing)
-    log = RankLog(0)
+    log = RankLog(connection.rank)
     return build(log, Repl(log, connection; rows, cols), "", nothing, changed)
 end
 

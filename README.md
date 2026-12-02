@@ -318,6 +318,34 @@ global value or the default. Without a local project, the box is disabled and th
 With `ensemble`, the local project is chosen the same way: the shim sets neither `--project` nor `JULIA_PROJECT`, so the
 project is the one found from the directory that `ensemble` runs in, and outside a project there is none.
 
+## Appearance
+
+The Settings menu has an "Appearance..." item, with two settings that take effect the next time a window is opened:
+
+- "Maximise window by default" (default on): the window starts maximised. Its size when not maximised is the size
+  below.
+- "Default window size": the width and height of the window when it is not maximised, in characters of the pane's
+  monospace font (default 123 by 33, which is about 960 by 600 pixels with DejaVu Sans Mono at 13 pixels). The fields
+  are greyed out while "Maximise window by default" is ticked, but keep their values.
+
+The window's size includes the menu bar and the tab bar, so the terminal in the panes has a few rows fewer than the
+height.
+
+Each setting can be stored for this project only, with its own "Store for this project only" box, as the shortcuts are.
+The width and the height are always stored together. The global file has a table `[appearance]`, with keys
+`maximise_window`, `window_width` and `window_height`:
+
+```toml
+[appearance]
+maximise_window = false
+window_width = 100
+window_height = 30
+```
+
+The local values are the keys `appearance_maximise_window`, `appearance_window_width` and `appearance_window_height` in
+the `[MPIEnsemble]` table of `LocalPreferences.toml`. As for shortcuts, the local value overrides the global one, and
+an unknown key or an invalid value in either file stops MPIEnsemble with a message that names the file and the key.
+
 ## MPI builds
 
 The package installs the MPI builds MPICH_jll, OpenMPI_jll, MPItrampoline_jll and MPIABI_jll, which are

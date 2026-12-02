@@ -1,10 +1,10 @@
 """
     Settings
 
-Keyboard shortcuts of the window's actions, and the files that store them. There are two layers. The global layer is
-the TOML file `mpiensemble.toml` in the config directory of the first depot, which applies to every instance of
-MPIEnsemble. The local layer is the file `LocalPreferences.toml` in the directory of the local project (see
-`select_local_project`), in its `[MPIEnsemble]` table. A local value overrides the global one. A shortcut's value is the
+Keyboard shortcuts and appearance settings of the window, and the files that store them. There are two layers. The
+global layer is the TOML file `mpiensemble.toml` in the config directory of the first depot, which applies to every
+instance of MPIEnsemble. The local layer is the file `LocalPreferences.toml` in the directory of the local project (see
+`select_local_project`), in its `[MPIEnsemble]` table. A local value overrides the global one. A setting's value is the
 local value if there is one, else the global value, else the built-in default.
 
 The functions here take the file locations as arguments (see `Locations`), so that they can be tested with temporary
@@ -19,7 +19,8 @@ import ..KeyMap: KEY_ESCAPE, KEY_F1, KEY_TAB, KEY_BACKTAB, KEY_BACKSPACE, KEY_RE
 
 export capture_shortcut, shortcut_action, Locations, LocalProject, ShortcutState, SettingsError, default_global_file,
     select_local_project, project_flag, parse_shortcut, load_shortcuts, apply_shortcuts, local_unavailable_reason,
-    local_preferences_file, source_label, default_shortcuts
+    local_preferences_file, source_label, default_shortcuts, SettingState, AppearanceState, WindowSize,
+    default_appearance, load_appearance, apply_appearance
 
 # The name of the package. Its table in LocalPreferences.toml is `[MPIEnsemble]`.
 const PACKAGE_NAME = "MPIEnsemble"
@@ -33,6 +34,20 @@ const GLOBAL_FILE_NAME = "mpiensemble.toml"
 const GLOBAL_TABLE = "shortcuts"
 const LOCAL_FILE_NAME = "LocalPreferences.toml"
 const LOCAL_KEY_PREFIX = "shortcut_"
+
+# The appearance settings. Their stored keys are these in the global table `[appearance]`, and with the local prefix
+# in the package's table of LocalPreferences.toml. The window size is stored as a width and a height, which are
+# always stored together at each layer.
+const APPEARANCE_GLOBAL_TABLE = "appearance"
+const APPEARANCE_LOCAL_PREFIX = "appearance_"
+const APPEARANCE_GLOBAL_KEYS = (maximise = "maximise_window", width = "window_width", height = "window_height")
+const APPEARANCE_LOCAL_KEYS = (maximise = APPEARANCE_LOCAL_PREFIX * "maximise_window",
+    width = APPEARANCE_LOCAL_PREFIX * "window_width", height = APPEARANCE_LOCAL_PREFIX * "window_height")
+
+# The built-in defaults. The size is in characters of the terminal font of the panes: 123 by 33 is about 960 by 600
+# pixels with that font (see `Main.qml`).
+const APPEARANCE_DEFAULT_MAXIMISE = true
+const APPEARANCE_DEFAULT_SIZE = (width = 123, height = 33)
 
 # The modifiers, in the order of a canonical shortcut, and the names that the shortcut text accepts for them.
 const MODIFIERS = ("Ctrl", "Alt", "Shift", "Meta")
@@ -160,6 +175,48 @@ The state of every action with the built-in defaults, as when no settings file e
 """
 function default_shortcuts()
     return Dict{Symbol, ShortcutState}(a => ShortcutState(DEFAULTS[a], :default, nothing, DEFAULTS[a]) for a in ACTIONS)
+end
+
+"""
+    WindowSize
+
+The size of the window in characters: `width` and `height`, each a whole number of 1 or more.
+"""
+const WindowSize = NamedTuple{(:width, :height), Tuple{Int, Int}}
+
+"""
+    SettingState{T}
+
+The effective value of one appearance setting, with the same fields as `ShortcutState`: `value` is the effective
+value, `source` is `:local`, `:global` or `:default`, `local_value` is the value stored in the local project (or
+`nothing`), and `inherited` is the value without the local layer.
+"""
+struct SettingState{T}
+    value::T
+    source::Symbol
+    local_value::Union{Nothing, T}
+    inherited::T
+end
+
+"""
+    AppearanceState
+
+The appearance settings. `maximise` says whether the window starts maximised. `size` is the size of the window when
+it is not maximised, which is also the size it has at start-up when it is not maximised.
+"""
+struct AppearanceState
+    maximise::SettingState{Bool}
+    size::SettingState{WindowSize}
+end
+
+"""
+    default_appearance() -> AppearanceState
+
+The appearance settings with the built-in defaults, as when no settings file exists.
+"""
+function default_appearance()
+    return AppearanceState(SettingState(APPEARANCE_DEFAULT_MAXIMISE, :default, nothing, APPEARANCE_DEFAULT_MAXIMISE),
+        SettingState(APPEARANCE_DEFAULT_SIZE, :default, nothing, APPEARANCE_DEFAULT_SIZE))
 end
 
 """
@@ -432,29 +489,28 @@ function load_shortcuts(locations::Locations)
     return states
 end
 
-# Set the keys of `updates` in the global file, and keep everything else in it. A file that is not valid TOML is an
-# error, and is not replaced.
-function write_global(path::AbstractString, updates)
+# Set the keys of `updates` (a dictionary from key name to value) in the table `table_name` of the global file, and
+# keep everything else in it. A file that is not valid TOML is an error, and is not replaced.
+function write_global(path::AbstractString, table_name::AbstractString, updates)
     data = isfile(path) ? read_toml(path) : Dict{String, Any}()
-    table = get!(() -> Dict{String, Any}(), data, GLOBAL_TABLE)
-    table isa AbstractDict || throw(SettingsError("$path: \"$GLOBAL_TABLE\" must be a table"))
-    for (a, text) in updates
-        table[string(a)] = text
+    table = get!(() -> Dict{String, Any}(), data, table_name)
+    table isa AbstractDict || throw(SettingsError("$path: \"$table_name\" must be a table"))
+    for (key, value) in updates
+        table[key] = value
     end
     write_toml_atomic(path, data)
     return nothing
 end
 
-# Set or remove (for `nothing`) the local values of the project `project`, in its LocalPreferences.toml. Other tables and
-# keys of the file are kept. The package's table is removed when it is left empty, and so is the file when nothing is
-# left in it.
+# Set or remove (for `nothing`) the local values of the project `project`, in its LocalPreferences.toml. `updates` maps
+# each key of the package's table to its value. Other tables and keys of the file are kept. The package's table is
+# removed when it is left empty, and so is the file when nothing is left in it.
 function write_local(project::LocalProject, updates)
     file = local_preferences_file(project.file)
     data = isfile(file) ? read_toml(file) : Dict{String, Any}()
     table = get!(() -> Dict{String, Any}(), data, PACKAGE_NAME)
     table isa AbstractDict || throw(SettingsError("$file: \"$PACKAGE_NAME\" must be a table"))
-    for (a, text) in updates
-        key = LOCAL_KEY_PREFIX * string(a)
+    for (key, text) in updates
         text === nothing ? delete!(table, key) : (table[key] = text)
     end
     isempty(table) && delete!(data, PACKAGE_NAME)
@@ -506,9 +562,164 @@ function apply_shortcuts(locations::Locations, drafts)
             st.inherited == text || (global_updates[a] = text)
         end
     end
-    isempty(global_updates) || write_global(locations.global_file, global_updates)
-    isempty(local_updates) || write_local(locations.project, local_updates)
+    isempty(global_updates) || write_global(locations.global_file, GLOBAL_TABLE,
+        Dict{String, Any}(string(a) => text for (a, text) in global_updates))
+    isempty(local_updates) || write_local(locations.project,
+        Dict{String, Union{Nothing, String}}(LOCAL_KEY_PREFIX * string(a) => text for (a, text) in local_updates))
     return load_shortcuts(locations)
+end
+
+# The window size text of a dialog field: a whole number of 1 or more. `label` names the field in the error.
+function parse_size_text(text::AbstractString, label::AbstractString)
+    s = strip(text)
+    n = tryparse(Int, s)
+    (n === nothing || n < 1) && throw(ArgumentError("$label must be a whole number of characters, at least 1; " *
+        "got \"$s\""))
+    return n
+end
+
+# The size part of an appearance setting read from a file. `location` names the file and the key in the error.
+function checked_size_part(value, location::AbstractString)
+    (value isa Integer && !(value isa Bool) && value >= 1) ||
+        throw(SettingsError("$location must be a whole number of characters, at least 1; got $(repr(value))"))
+    return Int(value)
+end
+
+# The appearance settings in a table, whose stored keys are `keys` (see `APPEARANCE_GLOBAL_KEYS`). `location` gives
+# the file and the table key in an error message for a stored key. The result has the entries `:maximise` and `:size`
+# for those that the table sets. The window size needs its width and its height together.
+function read_appearance_table(table::AbstractDict, keys::NamedTuple, location)
+    found = Dict{Symbol, Any}()
+    if haskey(table, keys.maximise)
+        value = table[keys.maximise]
+        value isa Bool || throw(SettingsError("$(location(keys.maximise)) must be true or false, got $(repr(value))"))
+        found[:maximise] = value
+    end
+    has_width = haskey(table, keys.width)
+    has_height = haskey(table, keys.height)
+    if has_width != has_height
+        given, absent = has_width ? (keys.width, keys.height) : (keys.height, keys.width)
+        throw(SettingsError("$(location(given)) is set without $absent: the window size needs both " *
+            "$(keys.width) and $(keys.height)"))
+    end
+    if has_width
+        found[:size] = (width = checked_size_part(table[keys.width], location(keys.width)),
+            height = checked_size_part(table[keys.height], location(keys.height)))
+    end
+    return found
+end
+
+# The appearance settings stored in the global file, in the table `[appearance]`. Keys of that table that are not
+# appearance settings are an error.
+function read_appearance_global(path::AbstractString)
+    found = Dict{Symbol, Any}()
+    isfile(path) || return found
+    table = get(read_toml(path), APPEARANCE_GLOBAL_TABLE, nothing)
+    table === nothing && return found
+    table isa AbstractDict || throw(SettingsError("$path: \"$APPEARANCE_GLOBAL_TABLE\" must be a table"))
+    valid = collect(values(APPEARANCE_GLOBAL_KEYS))
+    for key in sort!(collect(keys(table)))
+        key in valid || throw(SettingsError("$path: key $APPEARANCE_GLOBAL_TABLE.$key is not an appearance " *
+            "setting; valid keys: $(join(valid, ", "))"))
+    end
+    return read_appearance_table(table, APPEARANCE_GLOBAL_KEYS, key -> "$path: key $APPEARANCE_GLOBAL_TABLE.$key")
+end
+
+# The appearance settings stored in the local project's LocalPreferences.toml. Keys with the appearance prefix that are
+# not appearance settings are an error.
+function read_appearance_local(project::LocalProject)
+    found = Dict{Symbol, Any}()
+    project.file === nothing && return found
+    file = local_preferences_file(project.file)
+    isfile(file) || return found
+    table = get(read_toml(file), PACKAGE_NAME, nothing)
+    table === nothing && return found
+    table isa AbstractDict || throw(SettingsError("$file: \"$PACKAGE_NAME\" must be a table"))
+    valid = collect(values(APPEARANCE_LOCAL_KEYS))
+    for key in sort!(collect(keys(table)))
+        startswith(key, APPEARANCE_LOCAL_PREFIX) && !(key in valid) &&
+            throw(SettingsError("$file: key $PACKAGE_NAME.$key is not an appearance setting; " *
+                "valid keys: $(join(valid, ", "))"))
+    end
+    return read_appearance_table(table, APPEARANCE_LOCAL_KEYS, key -> "$file: key $PACKAGE_NAME.$key")
+end
+
+# The effective state of one appearance setting: the local value if there is one, else the global value, else the
+# default. `key` is the setting's name in the dictionaries that `read_appearance_global` and `read_appearance_local`
+# give.
+function appearance_state(global_values, local_values, key::Symbol, default::T) where {T}
+    inherited = get(global_values, key, default)::T
+    local_value = get(local_values, key, nothing)
+    local_value === nothing || return SettingState{T}(local_value::T, :local, local_value::T, inherited)
+    haskey(global_values, key) && return SettingState{T}(inherited, :global, nothing, inherited)
+    return SettingState{T}(default, :default, nothing, default)
+end
+
+"""
+    load_appearance(locations) -> AppearanceState
+
+Read the appearance settings from both layers (see `Locations`), and give each its effective value. Throws
+`SettingsError` if a file cannot be read or holds an invalid setting. Nothing is replaced by a default when a stored
+value is wrong.
+"""
+function load_appearance(locations::Locations)
+    global_values = read_appearance_global(locations.global_file)
+    local_values = read_appearance_local(locations.project)
+    return AppearanceState(appearance_state(global_values, local_values, :maximise, APPEARANCE_DEFAULT_MAXIMISE),
+        appearance_state(global_values, local_values, :size, APPEARANCE_DEFAULT_SIZE))
+end
+
+# Add to the updates the changes that make a setting's value `value`, given its layers. The value goes to the local
+# project when `local_here`, and otherwise to the global file, where a local value of the setting is removed. A value
+# that the layer already gives is not written. `local_value` and `inherited` are the stored local value and the value
+# without the local layer, for this one key.
+function setting_updates!(global_updates, local_updates, global_key::AbstractString, local_key::AbstractString, value,
+        local_value, inherited, local_here::Bool)
+    if local_here
+        local_value == value || (local_updates[local_key] = value)
+    else
+        local_value === nothing || (local_updates[local_key] = nothing)
+        inherited == value || (global_updates[global_key] = value)
+    end
+    return nothing
+end
+
+"""
+    apply_appearance(locations; maximise, maximise_local, width, height, size_local) -> AppearanceState
+
+Store the appearance settings that the Appearance dialog has checked. `maximise` is the checkbox for maximising, and
+`maximise_local` its 'Store for this project only' box. `width` and `height` are the texts of the two size fields,
+which must be whole numbers of 1 or more, and `size_local` is the box of the size. A ticked box stores the setting in
+the local project, and an unticked box stores it in the global file and removes the local value. Only settings that
+change are written. Nothing is written when a value is invalid or a local value is wanted without a local project (see
+`local_unavailable_reason`); then an `ArgumentError` with a message for the dialog is thrown. Returns the state that
+`load_appearance` gives afterwards.
+"""
+function apply_appearance(locations::Locations; maximise::Bool, maximise_local::Bool, width::AbstractString,
+        height::AbstractString, size_local::Bool)
+    new_size = (width = parse_size_text(width, "Default window width"),
+        height = parse_size_text(height, "Default window height"))
+    if maximise_local || size_local
+        reason = local_unavailable_reason(locations.project)
+        reason === nothing || throw(ArgumentError("the setting cannot be stored for this project: $reason"))
+    end
+
+    current = load_appearance(locations)
+    global_updates = Dict{String, Any}()
+    local_updates = Dict{String, Any}()
+    setting_updates!(global_updates, local_updates, APPEARANCE_GLOBAL_KEYS.maximise, APPEARANCE_LOCAL_KEYS.maximise,
+        maximise, current.maximise.local_value, current.maximise.inherited, maximise_local)
+    # The width and the height are stored together at each layer, so their local values are both set or both absent.
+    local_size = current.size.local_value
+    setting_updates!(global_updates, local_updates, APPEARANCE_GLOBAL_KEYS.width, APPEARANCE_LOCAL_KEYS.width,
+        new_size.width, local_size === nothing ? nothing : local_size.width, current.size.inherited.width, size_local)
+    setting_updates!(global_updates, local_updates, APPEARANCE_GLOBAL_KEYS.height, APPEARANCE_LOCAL_KEYS.height,
+        new_size.height, local_size === nothing ? nothing : local_size.height, current.size.inherited.height,
+        size_local)
+
+    isempty(global_updates) || write_global(locations.global_file, APPEARANCE_GLOBAL_TABLE, global_updates)
+    isempty(local_updates) || write_local(locations.project, local_updates)
+    return load_appearance(locations)
 end
 
 end # module Settings

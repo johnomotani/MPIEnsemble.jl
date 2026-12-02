@@ -13,11 +13,15 @@ starting julia. FAKE_WRAPPER_MODE selects what it does:
                  line with its PATH.
     load_path    Echoes as echo does, but first sends DATA with the repr of its JULIA_LOAD_PATH, or "unset".
     project      Echoes as echo does, but first sends DATA with the repr of its JULIA_PROJECT, or "unset".
+    repl         Acts like a julia REPL that prints its rank: it shows the prompt "julia> ", echoes what it is sent, and
+                 on a carriage return answers with the rank number, a blank line and the prompt, in pieces of random
+                 size with random pauses between them (up to FAKE_WRAPPER_PAUSE seconds, 0.03 by default).
 
 Any mode may be given as MODE@RANK, which applies it to that rank only. The echo mode writes "resize R C"
 for each RESIZE frame it receives, and the initial one.
 """
 import os
+import random
 import select
 import signal
 import socket
@@ -99,7 +103,24 @@ if mode == "load_path":
     sock.sendall(frame(T_DATA, ("JULIA_LOAD_PATH " + repr(os.environ.get("JULIA_LOAD_PATH", "unset")) + "\r\n").encode()))
 if mode == "project":
     sock.sendall(frame(T_DATA, ("JULIA_PROJECT " + repr(os.environ.get("JULIA_PROJECT", "unset")) + "\r\n").encode()))
-sock.sendall(frame(T_DATA, f"resize {rows} {cols}\n".encode()))
+if mode == "repl":
+    sock.sendall(frame(T_DATA, b"julia> "))
+else:
+    sock.sendall(frame(T_DATA, f"resize {rows} {cols}\n".encode()))
+pause = float(os.environ.get("FAKE_WRAPPER_PAUSE", "0.03"))
+rng = random.Random(os.getpid() * 7919 + time.time_ns())
+
+
+def send_in_pieces(data):
+    """Send `data` as DATA frames of random size, pausing a random time after each."""
+    i = 0
+    while i < len(data):
+        n = rng.randint(1, 4)
+        sock.sendall(frame(T_DATA, data[i:i + n]))
+        i += n
+        time.sleep(rng.uniform(0, pause))
+
+
 while True:
     item = read_frame(sock, buf)
     if item is None:
@@ -113,9 +134,15 @@ while True:
         if mode == "exit_on_input" and b"exit" in payload:
             sock.sendall(frame(T_EXIT, struct.pack(">ii", 0, 0)))
             sys.exit(0)
+        if mode == "repl":
+            sock.sendall(frame(T_DATA, payload))
+            if b"\r" in payload:
+                send_in_pieces(f"\r\n{rank}\r\n\r\njulia> ".encode())
+            continue
         sock.sendall(frame(T_DATA, payload))
     elif frame_type == T_SIGNAL:
         sock.sendall(frame(T_DATA, f"signal {payload[0]}\n".encode()))
     elif frame_type == T_RESIZE:
         rows, cols = struct.unpack(">HH", payload)
-        sock.sendall(frame(T_DATA, f"resize {rows} {cols}\n".encode()))
+        if mode != "repl":
+            sock.sendall(frame(T_DATA, f"resize {rows} {cols}\n".encode()))

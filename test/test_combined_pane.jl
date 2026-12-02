@@ -383,45 +383,161 @@ end
     @test mt_fake_processes_gone()
 end
 
+# Run the window until the combined rows have not changed for `quiet` seconds, and return them.
+function cpw_settle!(win, mpi; quiet = 0.5, timeout = 60)
+    last = cpw_rows(mpi)
+    changed = time()
+    deadline = time() + timeout
+    while time() - changed < quiet
+        time() < deadline || error("the combined rows did not settle within $timeout s: $last")
+        MT_GUI.check_failure!(win)
+        MT_GUI.service!(win)
+        sleep(0.002)
+        rows = cpw_rows(mpi)
+        rows == last || (last = rows; changed = time())
+    end
+    return last
+end
+
+# The fake REPL job: every rank shows its prompt.
+function cpw_start_repl!(win)
+    MT_GUI.open_mpi_tab!(win)
+    mpi = mt_mpi(win)
+    mt_run_until(() -> mpi.status !== :starting, win)
+    mt_size!(win)
+    mt_run_until(() -> all(v -> any(l -> startswith(l, "julia>"), MT_VT.screen_lines(v.session.repl.term)), mpi.views), win)
+    return mpi
+end
+
+# Ranks that behave like julia REPLs and answer a line with their rank, in pieces of random size after random
+# pauses, so that the number and its newline reach the window in separate reads and in any order across ranks.
+# Whenever the output has settled, every rank's number is there once, whether the combined pane was shown before
+# the command, was shown after it, or the keys were typed one by one.
+@testset "combined pane in a window: ranks that answer slowly and in pieces all show" begin
+    withenv("FAKE_WRAPPER_PAUSE" => "0.02") do
+        for (trial, variant) in enumerate([:before, :after, :before, :after, :before, :after])
+            mt_with(; mode = "repl") do
+                win = MT_GUI.WindowState("", nothing, 4; launch_options = MT_OPTIONS)
+                try
+                    mpi = cpw_start_repl!(win)
+                    tab = only(t for t in win.tabs.tabs if t.kind === :mpi)
+                    variant === :before && MT_GUI.set_mode_tab!(win, tab.id, "combined")
+                    for c in "print(rank)"
+                        variant === :before ? MT_GUI.combined_key!(win, tab.id, Int(c), string(c), 0) :
+                            foreach(v -> MT_GUI.send_bytes!(v, cp_bytes(string(c))), mpi.views)
+                    end
+                    variant === :before ? MT_GUI.combined_key!(win, tab.id, 0x01000004, "\r", 0) :
+                        foreach(v -> MT_GUI.send_bytes!(v, UInt8[13]), mpi.views)
+                    mt_run_until(() -> all(v -> any(l -> strip(l) == string(v.rank), MT_VT.screen_lines(v.session.repl.term)), mpi.views), win)
+                    variant === :after && MT_GUI.set_mode_tab!(win, tab.id, "combined")
+                    rows = cpw_settle!(win, mpi)
+                    @test sort(filter(startswith("["), rows)) == ["[1] 1", "[2] 2", "[3] 3"]
+                    @test count(==("0"), rows) == 1
+                    @test count(startswith("julia> print(rank)"), rows) == 1
+                    @test win.failure === nothing
+                finally
+                    MT_GUI.shutdown!(win)
+                end
+            end
+            @test mt_fake_processes_gone()
+        end
+    end
+end
+
 # Ranks that run julia under a real mpiexec, as in test_mpi_launcher.jl. Each prints the number of its rank, so
-# the output of every rank differs, and short enough to stay on the rank's screen.
+# the output of every rank differs, and short enough to stay on the rank's screen. Once the rows have settled,
+# every rank's number is there once, in each of several jobs.
 if Sys.which("mpiexec") === nothing
     @info "no mpiexec on PATH: the combined pane with julia ranks was not run"
 else
     @testset "combined pane in a window: julia ranks that print their rank numbers" begin
         withenv("XDG_RUNTIME_DIR" => get(ENV, "XDG_RUNTIME_DIR", tempdir())) do
-            win = MT_GUI.WindowState("", nothing, 3; launch_options = (launcher = Cmd([Sys.which("mpiexec")]), timeout = 180))
-            try
-                MT_GUI.open_mpi_tab!(win)
-                mpi = mt_mpi(win)
-                tab = only(t for t in win.tabs.tabs if t.kind === :mpi)
-                mt_run_until(() -> mpi.status !== :starting, win; timeout = 180)
-                mt_size!(win)
-                MT_GUI.set_mode_tab!(win, tab.id, "combined")
-                prompt(v) = any(l -> startswith(l, "julia>"), MT_VT.screen_lines(v.session.repl.term))
-                mt_run_until(() -> all(prompt, mpi.views), win; timeout = 180)
-                MT_GUI.combined_paste!(win, tab.id, "println(ENV[\"OMPI_COMM_WORLD_RANK\"])")
-                MT_GUI.combined_key!(win, tab.id, 0x01000004, "\r", 0)
-                labelled(rows, r) = any(==("[$r] $r"), rows)
-                mt_run_until(() -> all(labelled(cpw_rows(mpi), r) for r in 1:2) && "0" in cpw_rows(mpi), win; timeout = 120)
-                # A rank can complete a line, such as the blank line after its output, a pass before the primary
-                # completes the same line, and the line is labelled until then. Let the rows settle.
-                settled = time() + 1
-                while time() < settled
-                    MT_GUI.check_failure!(win)
-                    MT_GUI.service!(win)
-                    sleep(0.005)
+            for trial in 1:3
+                win = MT_GUI.WindowState("", nothing, 4; launch_options = (launcher = Cmd([Sys.which("mpiexec")]), timeout = 180))
+                try
+                    MT_GUI.open_mpi_tab!(win)
+                    mpi = mt_mpi(win)
+                    tab = only(t for t in win.tabs.tabs if t.kind === :mpi)
+                    mt_run_until(() -> mpi.status !== :starting, win; timeout = 180)
+                    mt_size!(win)
+                    MT_GUI.set_mode_tab!(win, tab.id, "combined")
+                    prompt(v) = any(l -> startswith(l, "julia>"), MT_VT.screen_lines(v.session.repl.term))
+                    mt_run_until(() -> all(prompt, mpi.views), win; timeout = 180)
+                    MT_GUI.combined_paste!(win, tab.id, "println(ENV[\"OMPI_COMM_WORLD_RANK\"])")
+                    MT_GUI.combined_key!(win, tab.id, 0x01000004, "\r", 0)
+                    mt_run_until(() -> all(v -> any(l -> strip(l) == string(v.rank), MT_VT.screen_lines(v.session.repl.term)), mpi.views), win; timeout = 120)
+                    # A rank can complete a line, such as the blank line after its output, a pass before the primary
+                    # completes the same line, and the line is labelled until then.
+                    rows = cpw_settle!(win, mpi)
+                    # The echoed command and the prompt are the same on every rank, and so appear once.
+                    @test count(startswith("julia> println("), rows) == 1
+                    @test count(==("0"), rows) == 1
+                    @test sort(filter(startswith("["), rows)) == ["[1] 1", "[2] 2", "[3] 3"]
+                    @test all(length(v.session.log) == 0 for v in mpi.views)
+                    @test win.failure === nothing
+                finally
+                    MT_GUI.shutdown!(win)
                 end
-                rows = cpw_rows(mpi)
-                # The echoed command and the prompt are the same on every rank, and so appear once.
-                @test count(startswith("julia> println("), rows) == 1
-                @test count(==("0"), rows) == 1
-                @test count(startswith("["), rows) == 2
-                @test all(length(v.session.log) == 0 for v in mpi.views)
-                @test win.failure === nothing
-            finally
-                MT_GUI.shutdown!(win)
             end
         end
+    end
+end
+
+# Random interleavings of output, passes with random budgets, and publishes: once the pane has read everything, its
+# entries are those of the batch stream of every rank's log followed by its tail, and replaying the row changes that the
+# view announced on a copy of the rows gives the rows themselves.
+@testset "combined rows: random output and passes end in the batch result" begin
+    seed = Ref(UInt32(4242))
+    next(n) = (seed[] = seed[] * UInt32(1664525) + UInt32(1013904223); Int(seed[] >> 16) % n + 1)
+    words = ["a", "b", "c", "d", "", "a ", "e"]
+    chunk() = begin
+        k = next(9)
+        k <= 4 && return words[next(length(words))] * "\r\n"
+        k == 5 && return words[next(length(words))]
+        k == 6 && return "\e[1A\r\e[K" * words[next(length(words))] * "\r\n"
+        k == 7 && return "\e[2J\e[H"
+        k == 8 && return "\r\n"
+        return "\e[?1049h" * words[next(length(words))] * "\r\n" * "\e[?1049l"
+    end
+    for trial in 1:60
+        n = next(4) + 1
+        primary = next(n) - 1
+        rows = next(3) + 3
+        s = cp_setup_rows(n, rows; primary)
+        mirror = String[]
+        removed_ok = Ref(true)
+        view = CP.CombinedView(0:(n - 1), s.logs, primary, s.view.pane;
+            remove_rows = (rs, from, count) -> (removed_ok[] &= from + count - 1 <= length(mirror); deleteat!(mirror, from:(from + count - 1)); deleteat!(rs, from:(from + count - 1))),
+            push_row = (rs, row) -> (push!(mirror, row); push!(rs, row)))
+        t = 0
+        for step in 1:80
+            if next(3) == 1
+                CP.feed_logs!(view, next(4))
+                CP.publish!(view)
+            else
+                r = next(n) - 1
+                t += next(3)
+                cp_print!(s, r, chunk(), t)
+                next(12) == 1 && MPIEnsemble.VTParse.resize_screen!(s.terms[r + 1], rows + next(3) - 1, 60)
+                if next(25) == 1
+                    # The rank's session ends and a new one starts, as when the job is restarted.
+                    CP_LL.end_session!(s.logs[r + 1], s.terms[r + 1], t)
+                    s.terms[r + 1] = CP_LL.begin_session!(s.logs[r + 1], t, rows, 60; previous = "restarted")
+                    r == primary && CP_PM.attach!(s.view.pane, s.terms[r + 1])
+                end
+            end
+        end
+        while CP.backlog(view) > 0
+            CP.feed_logs!(view, next(5))
+            CP.publish!(view)
+        end
+        CP.feed_logs!(view, 10)
+        CP.publish!(view)
+        logs = Dict(r => vcat(CP_LL.window(s.logs[r + 1], 1:length(s.logs[r + 1])), CP_LL.tail_lines(s.logs[r + 1])) for r in 0:(n - 1))
+        batch = MPIEnsemble.CombinedStreams.combined_stream(logs, primary)
+        @test cp_text(view.rows[1:view.nentries]) == cp_text([CP.entry_row(e) for e in batch])
+        @test mirror == view.rows
+        @test removed_ok[]
+        @test !CP.publish!(view)
     end
 end

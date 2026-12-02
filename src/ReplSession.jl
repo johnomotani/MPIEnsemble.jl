@@ -382,6 +382,9 @@ function set_size!(repl::Repl, rows::Integer, cols::Integer)
     t = repl.term
     if t !== nothing && (t.rows, t.cols) != (rows, cols)
         resize_screen!(t, rows, cols)
+        # Rows that left the screen in the resize, and the changed screen, reach the log and its tail now rather
+        # than with the next output.
+        repl.open && feed_output!(repl.log, t, UInt8[], time_ns())
     end
     if repl.open
         resize_transport!(repl.session, something(repl.input), rows, cols)

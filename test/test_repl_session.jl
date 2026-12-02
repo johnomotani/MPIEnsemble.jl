@@ -262,3 +262,20 @@ end
 @testset "Gui.jl parses" begin
     @test Meta.parseall(read(joinpath(pkgdir(MPIEnsemble), "src", "Gui.jl"), String)) isa Expr
 end
+
+@testset "a resize puts the rows that leave the screen into the log, and refreshes the tail" begin
+    repl = rs_start(rs_shell("printf 'a\\r\\nb\\r\\nc\\r\\nd\\r\\n'; read x"); rows = 6, cols = 40)
+    try
+        rs_pump_until(rs_on_screen("d"), repl)
+        @test length(repl.log) == 0
+        @test [e.text for e in RS_LL.tail_lines(repl.log)] == ["a", "b", "c", "d"]
+        version = RS_LL.read_from(repl.log, 0, 0).version
+        # Shrinking to 3 rows moves "a" and "b" off the top, and the cursor row is the blank one below "d".
+        RS.set_size!(repl, 3, 40)
+        @test [e.text for e in RS_LL.window(repl.log, 1:length(repl.log))] == ["a", "b"]
+        @test [e.text for e in RS_LL.tail_lines(repl.log)] == ["c", "d"]
+        @test RS_LL.read_from(repl.log, 0, 0).version != version
+    finally
+        rs_cleanup(repl)
+    end
+end

@@ -46,6 +46,14 @@ jobs:
 
       - uses: julia-actions/julia-runtest@v1
 
+      - uses: julia-actions/julia-processcoverage@v1
+
+      - uses: codecov/codecov-action@v5
+        with:
+          files: lcov.info
+          token: ${{ secrets.CODECOV_TOKEN }}
+
+
       # The tests run the wrapper with the Python from Python_jll, which must not depend on a system Python.
       # The runner image has python3 on PATH, so the suite runs again with PATH holding only the tools the
       # tests use, and the step fails if any Python interpreter is on that PATH.

@@ -12,6 +12,7 @@ starting julia. FAKE_WRAPPER_MODE selects what it does:
     argv         Echoes as echo does, but first sends DATA with the repr of its arguments (sys.argv[1:]), then a
                  line with its PATH.
     load_path    Echoes as echo does, but first sends DATA with the repr of its JULIA_LOAD_PATH, or "unset".
+    project      Echoes as echo does, but first sends DATA with the repr of its JULIA_PROJECT, or "unset".
 
 Any mode may be given as MODE@RANK, which applies it to that rank only. The echo mode writes "resize R C"
 for each RESIZE frame it receives, and the initial one.
@@ -96,6 +97,8 @@ if mode == "argv":
     sock.sendall(frame(T_DATA, ("PATH " + repr(os.environ.get("PATH", "")) + "\r\n").encode()))
 if mode == "load_path":
     sock.sendall(frame(T_DATA, ("JULIA_LOAD_PATH " + repr(os.environ.get("JULIA_LOAD_PATH", "unset")) + "\r\n").encode()))
+if mode == "project":
+    sock.sendall(frame(T_DATA, ("JULIA_PROJECT " + repr(os.environ.get("JULIA_PROJECT", "unset")) + "\r\n").encode()))
 sock.sendall(frame(T_DATA, f"resize {rows} {cols}\n".encode()))
 while True:
     item = read_frame(sock, buf)

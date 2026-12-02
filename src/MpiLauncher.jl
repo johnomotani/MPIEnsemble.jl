@@ -4,7 +4,9 @@
 module MpiLauncher
 
 import MPIPreferences
+import TOML
 using Sockets: listen, accept
+import ..Settings: select_local_project, project_flag
 
 export Frame, Job, RankConnection, FrameDecoder, encode_frame, decode!, launch, shutdown!, kill!,
     take_frame!, is_closing, send_input!, send_resize!, send_interrupt!, exit_status, mpiexec_command, python_executable
@@ -582,9 +584,51 @@ function rank_load_path(inherited::Union{Nothing, AbstractString}, shim_entries)
     return join(kept, LOAD_PATH_SEPARATOR)
 end
 
+"""
+    rank_project(flag, env_project, cwd) -> Union{String, Nothing}
+
+The JULIA_PROJECT that the ranks get, for ranks that start in `cwd`. `flag` is the `--project` argument of this process
+and `env_project` the value of JULIA_PROJECT in it; each is `nothing` when not given. The project is chosen as the
+local settings choose theirs (see `Settings.select_local_project`): the project given by `flag`, else by `env_project`,
+else the project that Julia finds from `cwd`. The result is the path of that project's Project.toml, or `nothing` when
+there is no project, in which case the ranks get no JULIA_PROJECT and Julia's default applies.
+
+A named environment given explicitly, such as `@v1.10`, is returned as it is, because Julia expands it in each rank.
+
+Throws an `ArgumentError` when a project given explicitly cannot be used, or when the chosen Project.toml cannot be
+parsed as TOML. Nothing falls back silently to another project.
+"""
+function rank_project(flag, env_project, cwd::AbstractString)
+    given = if flag !== nothing && !isempty(flag)
+        String(flag)
+    elseif env_project !== nothing && !isempty(env_project)
+        String(env_project)
+    else
+        nothing
+    end
+    if given !== nothing && startswith(given, "@") && given != "@." && given != "@"
+        return given
+    end
+    selection = select_local_project(; flag, env_project, cwd)
+    if selection.file === nothing
+        given === nothing || throw(ArgumentError("the ranks cannot use the project chosen by the explicit setting: " *
+            selection.rule))
+        return nothing
+    end
+    try
+        TOML.parsefile(selection.file)
+    catch err
+        throw(ArgumentError("the ranks cannot use the project $(selection.file), which is not valid TOML: " *
+            sprint(showerror, err)))
+    end
+    return selection.file
+end
+
 # The environment that the launcher and so the ranks inherit: the launcher's own environment if it has one,
-# otherwise this process's. JULIA_LOAD_PATH is set to `load_path`, or removed when `load_path` is `nothing`.
-function launcher_environment(launcher_env, load_path::Union{Nothing, AbstractString})
+# otherwise this process's. JULIA_LOAD_PATH is set to `load_path`, or removed when `load_path` is `nothing`, and
+# JULIA_PROJECT is set to `project`, or removed when `project` is `nothing`.
+function launcher_environment(launcher_env, load_path::Union{Nothing, AbstractString},
+        project::Union{Nothing, AbstractString})
     env = if launcher_env === nothing
         Dict{String, String}(ENV)
     else
@@ -594,6 +638,8 @@ function launcher_environment(launcher_env, load_path::Union{Nothing, AbstractSt
     end
     delete!(env, "JULIA_LOAD_PATH")
     load_path === nothing || (env["JULIA_LOAD_PATH"] = String(load_path))
+    delete!(env, "JULIA_PROJECT")
+    project === nothing || (env["JULIA_PROJECT"] = String(project))
     return env
 end
 
@@ -609,14 +655,17 @@ interpreter, by default the one from Python_jll. The launcher, the wrappers and 
 a new session, so that `shutdown!` can stop all of them. Each child process is `command`, which is a vector of
 arguments with the executable first, run as given. It is looked up on the PATH of this process, and receives
 TERM=xterm-256color. Their JULIA_LOAD_PATH is this process's, with the entries of the Pkg app shim removed (see
-`rank_load_path`); it is not set when nothing is left. An empty `command`, the default, runs `julia -q` from the
-directory of the julia running this process: that directory comes first on the ranks' PATH. Every rank gets `JULIA_PROJECT` from the active project. `timeout` is the number of seconds allowed
-for all the ranks to connect.
+`rank_load_path`); it is not set when nothing is left. Their JULIA_PROJECT is the project that the local settings
+choose for the current directory (see `rank_project`); it is not set when there is none, so Julia's default applies.
+A `--project` given in `command` overrides JULIA_PROJECT, as in any Julia process. An empty `command`, the default,
+runs `julia -q` from the directory of the julia running this process: that directory comes first on the ranks' PATH.
+`timeout` is the number of seconds allowed for all the ranks to connect.
 
 Throws an error, after stopping the launcher, if the launcher is not found, exits before all ranks connect,
 a wrapper sends a HELLO with the wrong number of ranks or an invalid rank, or the ranks do not all connect
 within `timeout` seconds. Also throws if `python` is not an executable or is older than 3.11, or if
-XDG_RUNTIME_DIR is unset or leads to a socket path of 100 bytes or more.
+XDG_RUNTIME_DIR is unset or leads to a socket path of 100 bytes or more. Throws an `ArgumentError`, before anything
+is started, if the project given by `--project` or JULIA_PROJECT cannot be used (see `rank_project`).
 """
 function launch(nranks::Integer, rows::Integer, cols::Integer; launcher::Cmd = mpiexec_command(),
         python::AbstractString = python_executable(), timeout::Real = 60, wrapper::AbstractString = WRAPPER_SCRIPT,
@@ -626,6 +675,7 @@ function launch(nranks::Integer, rows::Integer, cols::Integer; launcher::Cmd = m
     resize = resize_payload(rows, cols)
     python = check_python(python)
     check_launcher(launcher)
+    project = rank_project(project_flag(), get(ENV, "JULIA_PROJECT", nothing), pwd())
     setsid = Sys.which("setsid")
     setsid === nothing && error("setsid is not on PATH; it starts the MPI launcher in its own session")
     directory, socket_path = socket_directory()
@@ -634,8 +684,6 @@ function launch(nranks::Integer, rows::Integer, cols::Integer; launcher::Cmd = m
     try
         environment = Pair{String, String}["MPIENSEMBLE_SOCKET" => socket_path, "PATH" => rank_path(command),
             "TERM" => RANK_TERM]
-        project = Base.active_project()
-        project === nothing || push!(environment, "JULIA_PROJECT" => project)
         argv = [setsid; launcher.exec; "-n"; string(nranks); python; String(wrapper)]
         # The command follows "--", so that the wrapper reads it whatever its arguments are.
         if !isempty(command)
@@ -643,7 +691,7 @@ function launch(nranks::Integer, rows::Integer, cols::Integer; launcher::Cmd = m
             append!(argv, String.(command))
         end
         load_path = rank_load_path(get(ENV, "JULIA_LOAD_PATH", nothing), app_load_path_entries())
-        cmd = setenv(Cmd(argv), launcher_environment(launcher.env, load_path))
+        cmd = setenv(Cmd(argv), launcher_environment(launcher.env, load_path, project))
         cmd = addenv(cmd, environment...)
         process = run(pipeline(cmd; stdin = devnull); wait = false)
         ranks = connect_ranks(server, process, nranks, timeout, resize)

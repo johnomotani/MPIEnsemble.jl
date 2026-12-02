@@ -70,6 +70,14 @@ shim adds for `ensemble`; if nothing is left, the ranks have none, and Julia's d
 given in a rank's command therefore finds the packages of that project. The `ensemble` executable sets
 `JULIA_LOAD_PATH` itself, so a value set by the user does not reach the ranks when `ensemble` is used.
 
+The ranks also get `JULIA_PROJECT` for the project that the settings use for the directory the ranks start in (see
+Settings), chosen in the same order: the project given by `--project` to the process that started them, else by its
+`JULIA_PROJECT`, else the first `Project.toml` or `JuliaProject.toml` found from that directory or one of its parents.
+So with `ensemble`, run from an analysis directory with its own project, `using` a package from that project works in
+each rank. When there is no project, the ranks get no `JULIA_PROJECT`, and Julia's default applies. A `--project` in a
+rank's command overrides it, as usual. A project named explicitly that cannot be used, such as a directory with no
+`Project.toml`, stops the launch with an error before any rank starts.
+
 The exit status is 0 when the window is closed. An invalid argument prints a message and gives status 1
 without opening a window. Without a display (none of `DISPLAY`, `WAYLAND_DISPLAY` or `QT_QPA_PLATFORM` set,
 on Linux), the message says so and the status is 1.

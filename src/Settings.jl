@@ -18,7 +18,7 @@ import ..KeyMap: KEY_ESCAPE, KEY_F1, KEY_TAB, KEY_BACKTAB, KEY_BACKSPACE, KEY_RE
     KEY_SCROLLLOCK, MOD_SHIFT, MOD_CTRL, MOD_ALT, MOD_META, MODIFIER_KEYS
 
 export capture_shortcut, shortcut_action, Locations, LocalProject, ShortcutState, SettingsError, default_global_file,
-    select_local_project, parse_shortcut, load_shortcuts, apply_shortcuts, local_unavailable_reason,
+    select_local_project, project_flag, parse_shortcut, load_shortcuts, apply_shortcuts, local_unavailable_reason,
     local_preferences_file, source_label, default_shortcuts
 
 # The name of the package. Its table in LocalPreferences.toml is `[MPIEnsemble]`.
@@ -105,7 +105,11 @@ function select_local_project(; flag = nothing, env_project = nothing, cwd = pwd
     return LocalProject(nothing, "no project was found in the current directory or above it")
 end
 
-# The `--project` argument of this process, or `nothing` when the flag is not given.
+"""
+    project_flag() -> Union{String, Nothing}
+
+The argument of `--project` for this process, or `nothing` when the flag is not given. A bare `--project` gives `"@."`.
+"""
 function project_flag()
     p = Base.JLOptions().project
     return p == C_NULL ? nothing : unsafe_string(p)

@@ -19,25 +19,25 @@
 module CombinedPanes
 
 using ..LineLog: RankLog, LogEntry, read_from
-using ..CombinedStreams: CombinedStream, StreamEntry, feed!, entries, version, source_label
+using ..CombinedStreams: CombinedStream, StreamEntry, feed!, add_barrier!, latest, entries, version, source_label
 using ..VTParse: cursor_line_start
 using ..PaneModel: Pane, entry_html, span_html, cells_html, shown_rows, cursor_position
 using ..TabSet: drain_fairly!
 
-export CombinedView, feed_logs!, publish!, live_rows, entry_row, backlog
+export CombinedView, feed_logs!, publish!, barrier!, live_rows, entry_row, backlog
 
 # The label of a differing line: dark text on amber, so that it cannot be taken for program output.
 const LABEL_CSS = "color:#1a1b26;background-color:#e0af68"
 
 """
-    CombinedView(ranks, logs, primary, pane; rows = String[], remove_rows, push_row)
+    CombinedView(ranks, logs, primary, pane; rows = String[], remove_rows, push_row, barriers = [])
 
 The combined output of the ranks `ranks`, whose logs are `logs` (the same length, in the same order), with
 `primary` the primary rank and `pane` the primary rank's `Pane`, whose screen supplies the live rows. `rows`
 is the vector that holds the pane's rows, and it must be empty. The view changes it through
 `remove_rows(rows, from, count)`, which removes `count` rows from position `from`, and `push_row(rows, row)`,
 which appends one. By default they change `rows` directly; a caller that announces changes to a model passes
-functions that do so first.
+functions that do so first. `barriers` are the times of earlier calls of `barrier!`, which a view made later keeps.
 """
 mutable struct CombinedView
     const primary::Int
@@ -65,7 +65,8 @@ default_remove_rows(rows::Vector{String}, from::Integer, count::Integer) = delet
 default_push_row(rows::Vector{String}, row::String) = push!(rows, row)
 
 function CombinedView(ranks::AbstractVector{<:Integer}, logs::AbstractVector{RankLog}, primary::Integer,
-        pane::Pane; rows::Vector{String} = String[], remove_rows = default_remove_rows, push_row = default_push_row)
+        pane::Pane; rows::Vector{String} = String[], remove_rows = default_remove_rows, push_row = default_push_row,
+        barriers::AbstractVector{<:Integer} = UInt64[])
     length(ranks) == length(logs) ||
         throw(ArgumentError("$(length(ranks)) ranks were given with $(length(logs)) logs"))
     for (rank, log) in zip(ranks, logs)
@@ -73,8 +74,12 @@ function CombinedView(ranks::AbstractVector{<:Integer}, logs::AbstractVector{Ran
     end
     isempty(rows) || throw(ArgumentError("the rows of a new combined view must be empty"))
     rs = collect(Int, ranks)
+    stream = CombinedStream(rs, primary)
+    for b in barriers
+        add_barrier!(stream, b)
+    end
     return CombinedView(Int(primary), rs, collect(RankLog, logs), zeros(Int, length(rs)),
-        zeros(Int, length(rs)), CombinedStream(rs, primary), pane, rows, remove_rows, push_row, false, 0,
+        zeros(Int, length(rs)), stream, pane, rows, remove_rows, push_row, false, 0,
         typemax(Int), 1)
 end
 
@@ -110,6 +115,19 @@ function feed_logs!(v::CombinedView, budget::Integer)
         return n
     end
     return total
+end
+
+"""
+    barrier!(view, t_ns = time_ns())
+
+Record that input that ends a line, such as the Return key, has just been sent to the ranks, and return the time of
+the barrier, `t_ns` or, if the stream has already read a later entry, the time after it. The lines that the ranks print in answer are ordered after the primary rank's line that completes next,
+the echo of the command, whatever their arrival times (see `CombinedStreams`).
+"""
+function barrier!(v::CombinedView, t_ns::Integer = time_ns())
+    b = max(UInt64(t_ns), latest(v.stream) + 1)
+    add_barrier!(v.stream, b)
+    return b
 end
 
 """

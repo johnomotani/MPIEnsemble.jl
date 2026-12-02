@@ -199,7 +199,10 @@ compared by their text, ignoring colours and trailing spaces, so a line that eve
 primary's. Ranks that print the same differing line share one entry and one label, which lists the ranks as
 `[3]`, `[1,2]` or `[1-3,5]`; runs of three or more consecutive ranks are written as a range. A rank that prints such a
 line twice is listed in the first two entries for it. Entries are ordered by the time their lines were completed, so lines printed at about the same time can appear in
-either order. The
+either order. Input that ends a line, such as Return or a paste with a line break, is a barrier: the lines that the
+other ranks print after it are placed below the primary's first line that completes after it, which is the echo of the
+command, even when a rank answers before the primary has echoed it. At equal times the primary's line comes first.
+Until the primary's line arrives, the answers of the other ranks are at the end of the pane. The
 comparison does not depend on order across ranks: when the primary later prints a line that other ranks printed
 earlier, the labelled entries for that line are withdrawn and the primary's line takes its place, so a line that is
 only a little late in the primary does not stay marked as different. A line that is still on a screen can be changed by the program, for example by redrawing a progress line, and the

@@ -246,6 +246,35 @@ end
     @test cp_text(s.view.rows) == ["a", "b", "c", "prompt"]
 end
 
+@testset "combined rows: a rank's answer is below the primary's line of the command, whichever is read first" begin
+    s = cp_setup_rows(3, 10)
+    cp_print!(s, 0, "julia> ", 1)
+    for r in 1:2
+        cp_print!(s, r, "julia> ", 1)
+    end
+    cp_sync!(s.view)
+    # Return is sent at time 5; ranks 1 and 2 echo and answer before the primary reads the Return.
+    barrier = CP.barrier!(s.view)
+    @test barrier > 0
+    for r in 1:2
+        cp_print!(s, r, "cmd\r\n$r\r\n\r\njulia> ", barrier + r)
+    end
+    cp_sync!(s.view)
+    # Until the primary's line of the command arrives, the answers follow everything.
+    @test cp_text(s.view.rows) == ["[1,2] julia> cmd", "[1] 1", "[1,2]", "[2] 2", "julia>"]
+    cp_print!(s, 0, "cmd\r\n0\r\n\r\njulia> ", barrier + 10)
+    cp_sync!(s.view)
+    @test cp_text(s.view.rows) == ["julia> cmd", "0", "", "[1] 1", "[2] 2", "julia>"]
+    # A view made later from the same logs and barriers has the same rows.
+    again = CP.CombinedView(0:2, s.logs, 0, s.view.pane; barriers = [barrier])
+    cp_sync!(again)
+    @test again.rows == s.view.rows
+    # Without the barrier the answers come first.
+    plain = CP.CombinedView(0:2, s.logs, 0, s.view.pane)
+    cp_sync!(plain)
+    @test cp_text(plain.rows)[1] != "julia> cmd"
+end
+
 # The window tests use the fake job: every rank echoes what it is sent, so lines sent to chosen ranks are that
 # rank's output.
 function cpw_start!(win)
@@ -444,6 +473,44 @@ end
     end
 end
 
+# The primary answers 0.3 s after the other ranks, so the answers of the others are read before the primary's echo of
+# the command. The rows of every command are below its command line, whether the command is typed or pasted, and
+# a second command is below the first command's rows.
+@testset "combined pane in a window: the answers of fast ranks are below the primary's command line" begin
+    withenv("FAKE_WRAPPER_PAUSE" => "0.005", "FAKE_WRAPPER_SLOW_RANK" => "0", "FAKE_WRAPPER_SLOW" => "0.3") do
+        mt_with(; mode = "repl") do
+            win = MT_GUI.WindowState("", nothing, 4; launch_options = MT_OPTIONS)
+            try
+                mpi = cpw_start_repl!(win)
+                tab = only(t for t in win.tabs.tabs if t.kind === :mpi)
+                MT_GUI.set_mode_tab!(win, tab.id, "combined")
+                for (n, text) in enumerate(("first", "second"))
+                    for c in text
+                        MT_GUI.combined_key!(win, tab.id, Int(c), string(c), 0)
+                    end
+                    MT_GUI.combined_key!(win, tab.id, 0x01000004, "\r", 0)
+                    n == 1 && mt_run_until(() -> all(v -> any(l -> strip(l) == string(v.rank), MT_VT.screen_lines(v.session.repl.term)), mpi.views), win)
+                    n == 2 && mt_run_until(() -> all(v -> count(l -> strip(l) == string(v.rank), MT_VT.screen_lines(v.session.repl.term)) >= 2, mpi.views), win)
+                    cpw_settle!(win, mpi; quiet = 0.8)
+                end
+                rows = cpw_rows(mpi)
+                first_cmd = findfirst(==("julia> first"), rows)
+                second_cmd = findfirst(==("julia> second"), rows)
+                @test first_cmd == 1
+                @test second_cmd !== nothing && first_cmd < second_cmd
+                answer(r, from, to) = [i for i in from:to if rows[i] == (r == 0 ? "0" : "[$r] $r")]
+                # Each command's answers lie between its line and the next command's line, once for each rank.
+                @test all(length(answer(r, first_cmd + 1, second_cmd - 1)) == 1 for r in 0:3)
+                @test all(length(answer(r, second_cmd + 1, length(rows))) == 1 for r in 0:3)
+                @test win.failure === nothing
+            finally
+                MT_GUI.shutdown!(win)
+            end
+        end
+        @test mt_fake_processes_gone()
+    end
+end
+
 # Ranks that run julia under a real mpiexec, as in test_mpi_launcher.jl. Each prints the number of its rank, so
 # the output of every rank differs, and short enough to stay on the rank's screen. Once the rows have settled,
 # every rank's number is there once, in each of several jobs.
@@ -510,10 +577,15 @@ end
             remove_rows = (rs, from, count) -> (removed_ok[] &= from + count - 1 <= length(mirror); deleteat!(mirror, from:(from + count - 1)); deleteat!(rs, from:(from + count - 1))),
             push_row = (rs, row) -> (push!(mirror, row); push!(rs, row)))
         t = 0
+        barriers = UInt64[]
         for step in 1:80
             if next(3) == 1
                 CP.feed_logs!(view, next(4))
                 CP.publish!(view)
+            elseif next(8) == 1
+                # Input that ends a line is sent: later output is ordered after the primary's next line.
+                t = Int(CP.barrier!(view, t + next(3)))
+                push!(barriers, t)
             else
                 r = next(n) - 1
                 t += next(3)
@@ -534,7 +606,7 @@ end
         CP.feed_logs!(view, 10)
         CP.publish!(view)
         logs = Dict(r => vcat(CP_LL.window(s.logs[r + 1], 1:length(s.logs[r + 1])), CP_LL.tail_lines(s.logs[r + 1])) for r in 0:(n - 1))
-        batch = MPIEnsemble.CombinedStreams.combined_stream(logs, primary)
+        batch = MPIEnsemble.CombinedStreams.combined_stream(logs, primary; barriers)
         @test cp_text(view.rows[1:view.nentries]) == cp_text([CP.entry_row(e) for e in batch])
         @test mirror == view.rows
         @test removed_ok[]

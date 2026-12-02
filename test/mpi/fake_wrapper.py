@@ -15,7 +15,8 @@ starting julia. FAKE_WRAPPER_MODE selects what it does:
     project      Echoes as echo does, but first sends DATA with the repr of its JULIA_PROJECT, or "unset".
     repl         Acts like a julia REPL that prints its rank: it shows the prompt "julia> ", echoes what it is sent, and
                  on a carriage return answers with the rank number, a blank line and the prompt, in pieces of random
-                 size with random pauses between them (up to FAKE_WRAPPER_PAUSE seconds, 0.03 by default).
+                 size with random pauses between them (up to FAKE_WRAPPER_PAUSE seconds, 0.03 by default). The rank
+                 whose number is FAKE_WRAPPER_SLOW_RANK waits FAKE_WRAPPER_SLOW seconds before it answers.
 
 Any mode may be given as MODE@RANK, which applies it to that rank only. The echo mode writes "resize R C"
 for each RESIZE frame it receives, and the initial one.
@@ -108,6 +109,7 @@ if mode == "repl":
 else:
     sock.sendall(frame(T_DATA, f"resize {rows} {cols}\n".encode()))
 pause = float(os.environ.get("FAKE_WRAPPER_PAUSE", "0.03"))
+slow = float(os.environ.get("FAKE_WRAPPER_SLOW", "0")) if os.environ.get("FAKE_WRAPPER_SLOW_RANK") == str(rank) else 0.0
 rng = random.Random(os.getpid() * 7919 + time.time_ns())
 
 
@@ -137,6 +139,7 @@ while True:
         if mode == "repl":
             sock.sendall(frame(T_DATA, payload))
             if b"\r" in payload:
+                time.sleep(slow)
                 send_in_pieces(f"\r\n{rank}\r\n\r\njulia> ".encode())
             continue
         sock.sendall(frame(T_DATA, payload))

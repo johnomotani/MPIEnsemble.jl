@@ -126,6 +126,9 @@ mutable struct MpiTab
     primary::Int
     const combined_rows::Any
     combined::Union{Nothing, CombinedPanes.CombinedView}
+    # Times at which input that ends a line was sent in the combined mode (see `CombinedPanes.barrier!`), kept for
+    # every combined view of the tab.
+    const barriers::Vector{UInt64}
 end
 
 function MpiTab(nranks::Int, command::Vector{String} = String[])
@@ -148,7 +151,7 @@ function MpiTab(nranks::Int, command::Vector{String} = String[])
     rows = QML.JuliaItemModel(String[], false)
     QML.addrole!(rows, "html", identity)
     return MpiTab(nranks, command, TabView[], pane_model(), props, :starting, nothing, nothing, nothing, nothing,
-        Set{Int}(), nothing, nothing, nothing, :separate, 0, rows, nothing)
+        Set{Int}(), nothing, nothing, nothing, :separate, 0, rows, nothing, UInt64[])
 end
 
 # The command of an MPI tab as the tab shows it. The default command is named as such.
@@ -1203,7 +1206,7 @@ function update_combined!(mpi::MpiTab)
         primary = primary_view(mpi)
         rows = QML.get_julia_data(mpi.combined_rows).values[]
         mpi.combined = CombinedPanes.CombinedView([v.rank for v in mpi.views], [v.session.log for v in mpi.views],
-            mpi.primary, primary.session.pane; rows,
+            mpi.primary, primary.session.pane; rows, barriers = mpi.barriers,
             remove_rows = (rows, from, count) -> QML.remove_rows!(mpi.combined_rows, from, count),
             push_row = (rows, row) -> push!(mpi.combined_rows, row))
     end
@@ -1230,13 +1233,33 @@ end
 # the focused pane, so the key goes to every rank (see `route_input!`). Returns whether it was sent.
 function combined_key!(win::WindowState, id::Int, key, text, modifiers)
     mpi = combined_tab(win, id)
-    return key_input!(win, primary_view(mpi), key, text, modifiers)
+    sent = key_input!(win, primary_view(mpi), key, text, modifiers)
+    sent && ends_line(key, text) && add_barrier!(mpi)
+    return sent
 end
+
+# Record that input that ends a line was sent in the combined mode. The output that the ranks have already printed is
+# read first, so that it is dated before the barrier.
+function add_barrier!(mpi::MpiTab)
+    mpi.combined === nothing && return nothing
+    yield()
+    for view in mpi.views
+        feed_rank!(view, typemax(Int))
+    end
+    push!(mpi.barriers, CombinedPanes.barrier!(mpi.combined))
+    return nothing
+end
+
+# Whether a key press or a paste ends a line, so that a rank runs what it has been sent: the Return and Enter keys,
+# or text with a line break.
+ends_line(key, text::AbstractString) = key in (0x01000004, 0x01000005) || any(c -> c in ('\r', '\n'), text)
 
 # Called from QML for each paste in the combined pane of the MPI tab `id`.
 function combined_paste!(win::WindowState, id::Int, text)
     mpi = combined_tab(win, id)
-    return paste_input!(win, primary_view(mpi), text)
+    sent = paste_input!(win, primary_view(mpi), text)
+    sent && ends_line(0, text) && add_barrier!(mpi)
+    return sent
 end
 
 # Called from QML with the size of the combined pane of the MPI tab `id`, in pixels, and the measured cell size.

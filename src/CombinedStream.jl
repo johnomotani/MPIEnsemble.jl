@@ -1,9 +1,17 @@
 # The primary rank's output with the lines that differ from it merged in.
 #
 # The stream holds every entry of the primary rank's log, and one entry for each line that another
-# rank printed and the primary did not (see `OutputCompare`). Entries are ordered by timestamp, then
-# by rank, then by position in the rank's log. A differing line that several ranks printed is one
-# entry carrying all of those ranks.
+# rank printed and the primary did not (see `OutputCompare`). Entries are ordered by their sort time,
+# then the primary's before other ranks', then by rank, then by position in the rank's log. A
+# differing line that several ranks printed is one entry carrying all of those ranks.
+#
+# Barriers: the combined pane sends input to every rank, and a barrier is the time at which input that
+# ends a line was sent. The output that the input causes follows the primary's own line that completes
+# first at or after the barrier, the echo of the command, whichever rank prints first. A line of another
+# rank with time `t` has sort time `max(t, a)` for the last barrier `b <= t`, where `a` is the earliest
+# time `>= b` of an entry of the primary, the barrier's anchor, and `typemax(UInt64)` while there is none,
+# which puts the line after everything. A line of the primary and every line before the first barrier
+# has its own time as sort time.
 #
 # `combined_stream` builds the stream from complete logs. `CombinedStream` builds the same stream
 # from entries as they arrive, and from the tails of the logs: the complete lines that are still on a
@@ -13,7 +21,7 @@
 # Grouping: ranks that print the same differing line (equal `line_key`) share an entry. The k-th
 # occurrence of a key in each rank's differing lines belongs to the k-th entry for that key, so a
 # rank that printed a line twice appears in the first two entries for it. An entry takes the line
-# and the timestamp of the member with the earliest (timestamp, rank, position in log).
+# and the time of the member with the earliest (sort time, rank, position in log).
 #
 # Restart entries: a restart of the primary is an entry of the stream with source `PRIMARY`, marking
 # the boundary in the primary's output. Restart entries of other ranks have no key, are not compared
@@ -24,7 +32,7 @@ using ..LineLog: LogEntry
 using ..OutputCompare: line_key
 
 export Primary, PRIMARY, StreamEntry, rank_label, source_label, combined_stream, CombinedStream,
-    feed!, entries, version
+    feed!, add_barrier!, latest, entries, version
 
 """
     Primary
@@ -48,6 +56,7 @@ One entry of the combined stream.
 - `line`: the `LineLog.LogEntry` it shows (text, spans, rank, session, kind). For a group it is the
   entry of the member that printed it first.
 - `t_ns`: the timestamp of `line`.
+- `key_ns`: the sort time of the entry, which is `t_ns` unless a barrier moves it (see the top of the file).
 - `source`: `PRIMARY`, or the sorted `Vector{Int}` of ranks that printed the line.
 - `index`: the position of `line` in the log of `line.rank`, counting from 1.
 """
@@ -56,17 +65,21 @@ struct StreamEntry
     t_ns::UInt64
     source::Union{Primary, Vector{Int}}
     index::Int
+    key_ns::UInt64
 end
+
+StreamEntry(line, t_ns, source, index) = StreamEntry(line, t_ns, source, index, t_ns)
 
 same_line(a::LogEntry, b::LogEntry) =
     a === b || (a.rank == b.rank && a.session == b.session && a.t_ns == b.t_ns && a.kind === b.kind &&
         a.text == b.text && a.nrows == b.nrows && a.spans == b.spans)
 
 Base.:(==)(a::StreamEntry, b::StreamEntry) =
-    same_line(a.line, b.line) && a.t_ns == b.t_ns && a.source == b.source && a.index == b.index
+    same_line(a.line, b.line) && a.t_ns == b.t_ns && a.key_ns == b.key_ns && a.source == b.source && a.index == b.index
 Base.hash(a::StreamEntry, h::UInt) = hash((a.t_ns, a.source, a.index, a.line.rank), h)
 
-sortkey(e::StreamEntry) = (e.t_ns, e.line.rank, e.index)
+# Sort time, the primary before other ranks, rank, position in the rank's log.
+sortkey(e::StreamEntry) = (e.key_ns, Int(!(e.source isa Primary)), e.line.rank, e.index)
 
 """
     rank_label(ranks) -> String
@@ -117,31 +130,51 @@ function check_entry(rank, e::LogEntry)
     return nothing
 end
 
-# A group of ranks that printed the same differing line: the (rank, line, index) of each member.
-function group_entry(members::Vector{Tuple{Int, LogEntry, Int}})
+# The sort time of a line of another rank with time `t`, given the barriers, the times of the primary's
+# entries, sorted, and a function that gives the anchor of a barrier.
+function sort_time(barriers::AbstractVector{UInt64}, anchor, t::UInt64)
+    i = searchsortedlast(barriers, t)
+    return i == 0 ? t : max(t, anchor(i))
+end
+
+# The earliest time `>= b` in the sorted `times`, or `typemax(UInt64)`.
+function anchor_time(times::AbstractVector{UInt64}, b::UInt64)
+    i = searchsortedfirst(times, b)
+    return i <= length(times) ? times[i] : typemax(UInt64)
+end
+
+# A group of ranks that printed the same differing line: the (rank, line, index) of each member. `sorted(t)` is the
+# sort time of a line with time `t`.
+function group_entry(members::Vector{Tuple{Int, LogEntry, Int}}, sorted = identity)
     best = members[1]
     for m in members
-        (m[2].t_ns, m[1], m[3]) < (best[2].t_ns, best[1], best[3]) && (best = m)
+        (sorted(m[2].t_ns), m[1], m[3]) < (sorted(best[2].t_ns), best[1], best[3]) && (best = m)
     end
-    return StreamEntry(best[2], best[2].t_ns, sort!([m[1] for m in members]), best[3])
+    return StreamEntry(best[2], best[2].t_ns, sort!([m[1] for m in members]), best[3], sorted(best[2].t_ns))
 end
 
 """
-    combined_stream(logs, primary) -> Vector{StreamEntry}
+    combined_stream(logs, primary; barriers = []) -> Vector{StreamEntry}
 
 The combined stream of `logs`, an `AbstractDict` from rank to an `AbstractVector` of
 `LineLog.LogEntry` (each entry's `rank` must be its key), with `primary` the key of the primary
-rank. Throws an `ArgumentError` if `primary` is not a key or an entry has the wrong rank.
+rank, and `barriers` the barrier times (see the top of the file), in any order. Throws an `ArgumentError`
+if `primary` is not a key or an entry has the wrong rank.
 """
-function combined_stream(logs::AbstractDict, primary)
+function combined_stream(logs::AbstractDict, primary; barriers = UInt64[])
+    bs = sort!(unique(collect(UInt64, barriers)))
     haskey(logs, primary) || throw(ArgumentError("the primary rank $(primary) is not one of the ranks $(sort!(collect(keys(logs))))"))
     out = StreamEntry[]
     known = Set{String}()
+    ptimes = UInt64[]
     for (i, e) in enumerate(logs[primary])
         check_entry(primary, e)
         push!(out, StreamEntry(e, e.t_ns, PRIMARY, i))
+        push!(ptimes, e.t_ns)
         e.kind === :line && push!(known, line_key(e))
     end
+    sort!(ptimes)
+    sorted = t -> sort_time(bs, i -> anchor_time(ptimes, bs[i]), t)
     groups = Dict{Tuple{String, Int}, Vector{Tuple{Int, LogEntry, Int}}}()
     for rank in sort!(collect(keys(logs)))
         rank == primary && continue
@@ -156,13 +189,25 @@ function combined_stream(logs::AbstractDict, primary)
         end
     end
     for members in values(groups)
-        push!(out, group_entry(members))
+        push!(out, group_entry(members, sorted))
     end
     return sort!(out; by = sortkey)
 end
 
 # A line of one rank, with its rank and its position in the rank's sequence of log entries and tail lines.
 const Member = Tuple{Int, LogEntry, Int}
+
+# A line of another rank that a barrier can move: its time, rank and position, and the group it belongs to.
+struct Registered
+    t::UInt64
+    rank::Int
+    index::Int
+    key::String
+    k::Int
+end
+
+regkey(r::Registered) = (r.t, r.rank, r.index)
+regkey(t::Tuple) = t
 
 # Differing lines of one key: the committed members of its groups by occurrence number, the occurrences
 # committed per rank, the tail members per rank, and the stream entry that each group has in the stream.
@@ -200,6 +245,11 @@ struct CombinedStream
     keys::Dict{String, KeyState}
     merged::Vector{StreamEntry}
     version::Base.RefValue{Int}
+    barriers::Vector{UInt64}                             # increasing
+    anchors::Vector{UInt64}                              # the anchor of each barrier
+    ptimes::Vector{UInt64}                               # times of the primary's entries, sorted
+    registry::Vector{Registered}                         # lines of other ranks at or after the first barrier, sorted
+    latest::Base.RefValue{UInt64}                        # the greatest time of any entry fed
 end
 
 function CombinedStream(ranks, primary)
@@ -208,7 +258,7 @@ function CombinedStream(ranks, primary)
     primary in rs || throw(ArgumentError("the primary rank $(primary) is not one of the ranks $(rs)"))
     return CombinedStream(Int(primary), rs, Set{String}(), Dict(r => 0 for r in rs),
         Dict(r => LogEntry[] for r in rs), Dict{String, Int}(), StreamEntry[], Dict{String, KeyState}(),
-        StreamEntry[], Ref(0))
+        StreamEntry[], Ref(0), UInt64[], UInt64[], UInt64[], Registered[], Ref(UInt64(0)))
 end
 
 """
@@ -225,8 +275,89 @@ Number of `feed!` calls so far that changed the stream.
 """
 version(s::CombinedStream) = s.version[]
 
+"""
+    latest(stream) -> UInt64
+
+The greatest time of any entry fed so far, 0 before the first. A barrier must be later.
+"""
+latest(s::CombinedStream) = s.latest[]
+
+# The sort time of a line of another rank with time `t`.
+sorted_time(s::CombinedStream, t::UInt64) = sort_time(s.barriers, i -> s.anchors[i], t)
+
+function register!(s::CombinedStream, t::UInt64, rank::Int, index::Int, key::String, k::Int)
+    (isempty(s.barriers) || t < s.barriers[1]) && return nothing
+    r = Registered(t, rank, index, key, k)
+    insert!(s.registry, searchsortedfirst(s.registry, regkey(r); by = regkey), r)
+    return nothing
+end
+
+function unregister!(s::CombinedStream, t::UInt64, rank::Int, index::Int)
+    i = searchsortedfirst(s.registry, (t, rank, index); by = regkey)
+    i <= length(s.registry) && regkey(s.registry[i]) == (t, rank, index) && deleteat!(s.registry, i)
+    return nothing
+end
+
+# Mark the groups of the registered lines with times in `lo:hi-1` to be derived again.
+function mark_window!(s::CombinedStream, dirty, lo::UInt64, hi::UInt64)
+    i = searchsortedfirst(s.registry, (lo, -1, -1); by = regkey)
+    while i <= length(s.registry) && s.registry[i].t < hi
+        r = s.registry[i]
+        mark!(dirty, r.key, r.k:r.k)
+        i += 1
+    end
+    return nothing
+end
+
+# Bring the anchors of the barriers up to date after the time `x` was inserted into or removed from `ptimes`,
+# and mark the lines whose sort times change. Anchors do not decrease with the barrier, so the barriers to look at
+# are the ones from the last with a time at or before `x` downwards, until one is not affected.
+function ptime_changed!(s::CombinedStream, dirty, x::UInt64, inserted::Bool)
+    i = searchsortedlast(s.barriers, x)
+    while i >= 1
+        old = s.anchors[i]
+        (inserted ? old <= x : old != x) && break
+        new = anchor_time(s.ptimes, s.barriers[i])
+        if new != old
+            s.anchors[i] = new
+            hi = i < length(s.barriers) ? s.barriers[i + 1] : typemax(UInt64)
+            mark_window!(s, dirty, s.barriers[i], min(hi, max(old, new)))
+        end
+        i -= 1
+    end
+    return nothing
+end
+
+function insert_ptime!(s::CombinedStream, dirty, x::UInt64)
+    insert!(s.ptimes, searchsortedfirst(s.ptimes, x), x)
+    return ptime_changed!(s, dirty, x, true)
+end
+
+function remove_ptime!(s::CombinedStream, dirty, x::UInt64)
+    i = searchsortedfirst(s.ptimes, x)
+    (i <= length(s.ptimes) && s.ptimes[i] == x) || error("time $x of an entry of the primary is missing")
+    deleteat!(s.ptimes, i)
+    return ptime_changed!(s, dirty, x, false)
+end
+
+"""
+    add_barrier!(stream, t)
+
+Add a barrier at time `t` (see the top of the file), which must be later than `latest(stream)` and than the
+earlier barriers. The lines fed so far all have earlier times, so the stream does not change.
+"""
+function add_barrier!(s::CombinedStream, t::Integer)
+    b = UInt64(t)
+    b > s.latest[] || throw(ArgumentError("the barrier at $b is not later than the entry at $(s.latest[])"))
+    (isempty(s.barriers) || b > last(s.barriers)) ||
+        throw(ArgumentError("the barrier at $b is not later than the barrier at $(last(s.barriers))"))
+    push!(s.barriers, b)
+    push!(s.anchors, anchor_time(s.ptimes, b))
+    return nothing
+end
+
 # Net changes of one `feed!`: for each sort key that was touched, the entry there before and after.
-const Changes = Dict{Tuple{UInt64, Int, Int}, Tuple{Union{Nothing, StreamEntry}, Union{Nothing, StreamEntry}}}
+const Changes = Dict{Tuple{UInt64, Int, Int, Int}, Tuple{Union{Nothing, StreamEntry}, Union{Nothing, StreamEntry}}}
 
 function put_entry!(s::CombinedStream, changes::Changes, e::StreamEntry)
     pos = searchsortedfirst(s.merged, e; by = sortkey)
@@ -268,7 +399,7 @@ function derive_group!(s::CombinedStream, changes::Changes, key::String, ks::Key
             j = k - get(ks.counts, r, 0)
             1 <= j <= length(tail) && push!(members, tail[j])
         end
-        isempty(members) || (want = group_entry(members))
+        isempty(members) || (want = group_entry(members, t -> sorted_time(s, t)))
     end
     while length(ks.shown) < k
         push!(ks.shown, nothing)
@@ -304,6 +435,12 @@ function feed!(s::CombinedStream, rank::Integer, new_entries::AbstractVector{Log
     old_tail = s.tails[rank]
     if isempty(new_entries) && length(old_tail) == length(tail) && all(same_line(a, b) for (a, b) in zip(old_tail, tail))
         return (; first_changed = length(s.merged) + 1)
+    end
+    for e in new_entries
+        s.latest[] = max(s.latest[], e.t_ns)
+    end
+    for e in tail
+        s.latest[] = max(s.latest[], e.t_ns)
     end
     changes = Changes()
     dirty = Dict{String, UnitRange{Int}}()
@@ -373,11 +510,16 @@ function feed_primary!(s::CombinedStream, changes::Changes, dirty, new_entries, 
     for e in wanted
         o = pop!(old, e.index, nothing)
         o == e && continue
-        o === nothing || del_entry!(s, changes, o)
+        if o !== nothing
+            del_entry!(s, changes, o)
+            remove_ptime!(s, dirty, o.t_ns)
+        end
         put_entry!(s, changes, e)
+        insert_ptime!(s, dirty, e.t_ns)
     end
     for o in values(old)
         del_entry!(s, changes, o)
+        remove_ptime!(s, dirty, o.t_ns)
     end
     empty!(s.ptail_entries)
     append!(s.ptail_entries, tail_entries)
@@ -399,6 +541,9 @@ end
 function feed_other!(s::CombinedStream, changes::Changes, dirty, rank::Int, new_entries, tail)
     # The old tail leaves the groups of the keys it has lines of.
     old = s.tails[rank]
+    for (j, e) in enumerate(old)
+        unregister!(s, e.t_ns, rank, s.lengths[rank] + j)
+    end
     for (key, n) in countmap_keys(old)
         ks = get(s.keys, key, nothing)
         ks === nothing && continue
@@ -414,6 +559,7 @@ function feed_other!(s::CombinedStream, changes::Changes, dirty, rank::Int, new_
         k = ks.counts[rank] = get(ks.counts, rank, 0) + 1
         k > length(ks.groups) && push!(ks.groups, Member[])
         push!(ks.groups[k], (rank, e, i))
+        register!(s, e.t_ns, rank, i, key, k)
         mark!(dirty, key, k:k)
     end
     n = s.lengths[rank]
@@ -424,6 +570,7 @@ function feed_other!(s::CombinedStream, changes::Changes, dirty, rank::Int, new_
         members = get!(Vector{Member}, ks.tails, rank)
         push!(members, (rank, e, n + j))
         k = get(ks.counts, rank, 0) + length(members)
+        register!(s, e.t_ns, rank, n + j, key, k)
         mark!(dirty, key, k:k)
     end
     s.tails[rank] = collect(LogEntry, tail)

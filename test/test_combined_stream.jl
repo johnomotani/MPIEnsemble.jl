@@ -167,6 +167,69 @@ end
     end
 end
 
+@testset "tails: the stream is that of the logs followed by their tails" begin
+    # The stream with tails is `combined_stream` of each log with its tail appended, and the entries
+    # before `first_changed` are those of the stream before the call, which has the first entry that differs there.
+    seed = Ref(UInt32(77))
+    next(n) = (seed[] = seed[] * UInt32(1664525) + UInt32(1013904223); Int(seed[] >> 16) % n + 1)
+    alphabet = ["", "a", "b", "c", "d", "e", "f"]
+    for trial in 1:200
+        ranks = 0:3
+        primary = next(4) - 1
+        seqs = Dict(r => [le(r, alphabet[next(length(alphabet))] * (next(4) == 1 ? " " : ""), 3i + next(3)) for i in 1:(next(9) + 2)] for r in ranks)
+        cursor = Dict(r => 0 for r in ranks)
+        s = CS.CombinedStream(ranks, primary)
+        tails = Dict(r => LL.LogEntry[] for r in ranks)
+        ok = true
+        for step in 1:30
+            r = next(4) - 1
+            n = min(next(3) - 1, length(seqs[r]) - cursor[r])
+            new = seqs[r][cursor[r] + 1:cursor[r] + n]
+            before = copy(CS.entries(s))
+            cursor[r] += n
+            # The tail: the next lines of the sequence, some of them changed, or none.
+            m = min(next(4) - 1, length(seqs[r]) - cursor[r])
+            tails[r] = LL.LogEntry[next(4) == 1 ? le(r, alphabet[next(length(alphabet))], seqs[r][cursor[r] + j].t_ns) : seqs[r][cursor[r] + j] for j in 1:m]
+            res = CS.feed!(s, r, new; tail = tails[r])
+            batch = CS.combined_stream(Dict(q => vcat(seqs[q][1:cursor[q]], tails[q]) for q in ranks), primary)
+            ok &= CS.entries(s) == batch
+            k = res.first_changed - 1
+            ok &= k <= min(length(before), length(batch)) && before[1:k] == batch[1:k]
+            # the first position is the first one that differs
+            ok &= (k == length(before) && k == length(batch)) || (k < min(length(before), length(batch)) ? before[k + 1] != batch[k + 1] : true)
+        end
+        @test ok
+    end
+end
+
+@testset "tails: a line that scrolls into the log does not change the stream" begin
+    s = CS.CombinedStream(0:2, 0)
+    CS.feed!(s, 0, LL.LogEntry[]; tail = [le(0, "0", 5)])
+    CS.feed!(s, 1, LL.LogEntry[]; tail = [le(1, "1", 6)])
+    CS.feed!(s, 2, LL.LogEntry[]; tail = [le(2, "2", 7)])
+    @test shape(CS.entries(s)) == [("0", :primary), ("1", [1]), ("2", [2])]
+    v = CS.version(s)
+    # Rank 1 prints more, and its first line becomes an entry of the log with the same time.
+    r = CS.feed!(s, 1, [le(1, "1", 6)]; tail = [le(1, "more", 9)])
+    @test shape(CS.entries(s)) == [("0", :primary), ("1", [1]), ("2", [2]), ("more", [1])]
+    @test r.first_changed == 4
+    # An unchanged tail does not change the stream, wherever its lines are.
+    v = CS.version(s)
+    r = CS.feed!(s, 2, LL.LogEntry[]; tail = [le(2, "2", 7)])
+    @test r.first_changed == 5 && CS.version(s) == v
+    # The primary's tail line withdraws another rank's line, and gives it back when the tail changes.
+    r = CS.feed!(s, 0, LL.LogEntry[]; tail = [le(0, "0", 5), le(0, "2", 10)])
+    @test shape(CS.entries(s)) == [("0", :primary), ("1", [1]), ("more", [1]), ("2", :primary)]
+    r = CS.feed!(s, 0, LL.LogEntry[]; tail = [le(0, "0", 5)])
+    @test shape(CS.entries(s)) == [("0", :primary), ("1", [1]), ("2", [2]), ("more", [1])]
+    # A line of a tail moves into a group of the other ranks, and out of it.
+    CS.feed!(s, 2, LL.LogEntry[]; tail = [le(2, "more", 11)])
+    @test shape(CS.entries(s)) == [("0", :primary), ("1", [1]), ("more", [1, 2])]
+    CS.feed!(s, 2, LL.LogEntry[]; tail = LL.LogEntry[])
+    @test shape(CS.entries(s)) == [("0", :primary), ("1", [1]), ("more", [1])]
+    @test_throws "cannot be in a tail" CS.feed!(s, 1, LL.LogEntry[]; tail = [restart(1, 3)])
+end
+
 @testset "CombinedStream with 10^5 lines" begin
     n = 100_000
     s = CS.CombinedStream(0:3, 0)

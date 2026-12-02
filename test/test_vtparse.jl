@@ -686,3 +686,38 @@ replies(t::VT.Terminal) = String(VT.take_replies!(t))
         @test VT.counters(t).answered == Dict("CSI 6 n" => 1)
     end
 end
+
+@testset "complete_lines: the lines above the cursor's line that are still on the screen" begin
+    texts(t) = [L.text for L in VT.complete_lines(t)]
+    t = feed_string(VT.Terminal(6, 20), "one\r\ntwo\r\nthree")
+    @test texts(t) == ["one", "two"]
+    @test isempty(VT.take_lines!(t))
+    @test VT.cursor_line_start(t) == 3
+    # A line ends with the newline, and blank lines above the cursor are lines.
+    feed_string(t, "\r\n\r\n")
+    @test texts(t) == ["one", "two", "three", ""]
+    # Lines that have left the screen are not repeated, and the lines that leave are the first ones.
+    feed_string(t, "four\r\nfive\r\nsix\r\n")
+    @test [L.text for L in VT.take_lines!(t)] == ["one", "two"]
+    @test texts(t) == ["three", "", "four", "five", "six"]
+    # Editing a row above the cursor changes the line.
+    feed_string(t, "\e[3;1HFOUR\e[6;1H")
+    @test texts(t) == ["three", "", "FOUR", "five", "six"]
+    # A wrapped line is one line, and it is complete once the cursor has left it.
+    w = feed_string(VT.Terminal(5, 4), "abcdefgh")
+    @test texts(w) == String[]
+    feed_string(w, "\r\n")
+    @test [(L.text, L.nrows) for L in VT.complete_lines(w)] == [("abcdefgh", 2)]
+    # The lines are those that flush! emits, in order.
+    f = feed_string(VT.Terminal(8, 20), "a\r\nb\r\n\e[3;5Hcursor line")
+    @test texts(f) == ["a", "b"]
+    VT.flush!(f)
+    @test [L.text for L in VT.take_lines!(f)] == ["a", "b", "    cursor line"]
+    @test isempty(VT.complete_lines(f))
+    # Nothing is returned on the alternate screen.
+    a = feed_string(VT.Terminal(6, 20), "x\r\ny\r\n\e[?1049hz\r\nzz\r\n")
+    @test isempty(VT.complete_lines(a))
+    @test VT.cursor_line_start(a) == 1
+    feed_string(a, "\e[?1049l")
+    @test texts(a) == ["x", "y"]
+end

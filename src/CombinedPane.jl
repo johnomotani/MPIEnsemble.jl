@@ -6,14 +6,21 @@
 # primary did not print starts with the label of the ranks that did, in colours that the program output
 # does not use. Rows are not wrapped: the view wraps them to its width.
 #
-# `feed_logs!` reads the new entries of the logs into the stream, at most a given number per call and shared
-# fairly between the ranks. `publish!` brings the rows up to date with the stream and the primary's live rows.
+# The lines of a rank are its log entries followed by its tail, the complete lines that are still on its
+# screen (see `LineLog.tail_lines`). A short output, such as one number printed by every rank, is
+# therefore shown while it is on the screens. The tail can change until its lines leave the screen, and
+# the rows of the stream change with it.
+#
+# `feed_logs!` reads the new entries and the tails of the logs into the stream, at most a given number of
+# entries per call and shared fairly between the ranks. `publish!` brings the rows up to date with the stream
+# and the primary's live rows.
 # Only the rows from the first change onwards are removed and added, through the callbacks of the view, so
 # that a model can announce exactly those. Rows before the first change are not rendered again.
 module CombinedPanes
 
-using ..LineLog: RankLog, window
+using ..LineLog: RankLog, LogEntry, read_from
 using ..CombinedStreams: CombinedStream, StreamEntry, feed!, entries, version, source_label
+using ..VTParse: cursor_line_start
 using ..PaneModel: Pane, entry_html, span_html, cells_html, shown_rows, cursor_position
 using ..TabSet: drain_fairly!
 
@@ -37,11 +44,15 @@ mutable struct CombinedView
     const ranks::Vector{Int}
     const logs::Vector{RankLog}
     const fed::Vector{Int}
+    # Version of each log (see `LineLog.read_from`) when its tail was last read, or 0.
+    const versions::Vector{Int}
     const stream::CombinedStream
     const pane::Pane
     const rows::Vector{String}
     const remove_rows::Function
     const push_row::Function
+    # Whether the stream holds the primary's tail, so that its live rows start at the cursor's line.
+    tail_in_stream::Bool
     # Number of rows of `rows` that are entries of the stream; the rest are live rows.
     nentries::Int
     # Lowest stream position changed since the last `publish!`, or `typemax(Int)`.
@@ -63,7 +74,8 @@ function CombinedView(ranks::AbstractVector{<:Integer}, logs::AbstractVector{Ran
     isempty(rows) || throw(ArgumentError("the rows of a new combined view must be empty"))
     rs = collect(Int, ranks)
     return CombinedView(Int(primary), rs, collect(RankLog, logs), zeros(Int, length(rs)),
-        CombinedStream(rs, primary), pane, rows, remove_rows, push_row, 0, typemax(Int), 1)
+        zeros(Int, length(rs)), CombinedStream(rs, primary), pane, rows, remove_rows, push_row, false, 0,
+        typemax(Int), 1)
 end
 
 """
@@ -77,18 +89,22 @@ backlog(v::CombinedView) = sum(length(log) - n for (log, n) in zip(v.logs, v.fed
     feed_logs!(view, budget) -> Int
 
 Read new entries of the logs into the stream, at most about `budget` in all, shared fairly between the ranks.
-Returns the number read. The rows change at the next `publish!`.
+Returns the number read. The tail of a log is read once the log's entries have all been read, and until then the
+rank has no tail in the stream. The rows change at the next `publish!`.
 """
 function feed_logs!(v::CombinedView, budget::Integer)
     total = 0
     v.offset = drain_fairly!(collect(eachindex(v.logs)), budget, v.offset) do i, limit
-        have = length(v.logs[i])
-        n = min(limit, have - v.fed[i])
-        n > 0 || return 0
-        new = window(v.logs[i], (v.fed[i] + 1):(v.fed[i] + n))
+        r = read_from(v.logs[i], v.fed[i], limit)
+        n = length(r.entries)
+        caught_up = v.fed[i] + n == r.length
+        had_tail = v.versions[i] != 0
+        n > 0 || (caught_up && r.version != v.versions[i]) || (!caught_up && had_tail) || return 0
         before = version(v.stream)
-        change = feed!(v.stream, v.ranks[i], new)
+        change = feed!(v.stream, v.ranks[i], r.entries; tail = caught_up ? r.tail : LogEntry[])
         v.fed[i] += n
+        v.versions[i] = caught_up ? r.version : 0
+        v.ranks[i] == v.primary && (v.tail_in_stream = caught_up)
         version(v.stream) == before || (v.dirty = min(v.dirty, change.first_changed))
         total += n
         return n
@@ -108,17 +124,29 @@ function entry_row(e::StreamEntry)
     return string(span_html("[$label]", LABEL_CSS), "&nbsp;", body)
 end
 
+# Position in `shown` of the first row that is not a complete line above the cursor's line. The pending rows of
+# the scroll region belong to the line at the top of the region.
+function first_live_row(term, shown)
+    term === nothing && return 1
+    stop = cursor_line_start(term)
+    j = findfirst(item -> item.row == 0 ? term.top >= stop : item.row >= stop, shown)
+    return j === nothing ? length(shown) + 1 : j
+end
+
 """
     live_rows(view) -> Vector{String}
 
-The rows of the primary rank's screen that its log does not hold, such as the prompt, with the cursor drawn.
-The live rows of the other ranks are not part of the combined output.
+The rows of the primary rank's screen that the stream does not hold, with the cursor drawn: the line that
+holds the cursor, such as the prompt, and the rows below it. The complete lines above it are entries of the
+stream, but are live rows while the stream does not hold the primary's tail (see `feed_logs!`). The live rows of
+the other ranks are not part of the combined output.
 """
 function live_rows(v::CombinedView)
     shown = shown_rows(v.pane)
     cursor = cursor_position(v.pane, shown)
+    first_live = v.tail_in_stream ? first_live_row(v.pane.term, shown) : 1
     return String[cells_html(item.cells; cursor_col = cursor !== nothing && cursor[1] == j ? cursor[2] : nothing)
-        for (j, item) in enumerate(shown)]
+        for (j, item) in enumerate(shown) if j >= first_live]
 end
 
 """

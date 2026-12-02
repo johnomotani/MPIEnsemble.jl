@@ -41,18 +41,19 @@ end
         cp_print!(s, r, "end $r\r\n", 30 + r)
     end
     @test cp_sync!(s.view)
-    # The rows are the primary's completed lines, the differing lines of the other ranks, and the primary's live
-    # rows, which here are its cursor row. A line that every rank printed is one row.
+    # The rows are the primary's complete lines, the differing lines of the other ranks, whether they are in
+    # the logs or still on the screens, and the primary's live rows, which here are its cursor row. A line that
+    # every rank printed is one row.
     text = cp_text(s.view.rows)
     @test text[1:2] == ["same 1", "same 2"]
     @test sort(text[3:4]) == ["[1,3] pair", "[2] only 2"]
-    @test text[5:end] == ["end 0", ""]
+    @test text[5:end] == ["end 0", "[1] end 1", "[2] end 2", "[3] end 3", ""]
     @test !cp_sync!(s.view)
     @test s.view.nentries == length(s.view.rows) - length(CP.live_rows(s.view))
     # The label is marked, the text of the line is not.
     labelled = only(r for r in s.view.rows if occursin("only", r))
     @test occursin("background-color:#e0af68", labelled)
-    @test count(r -> occursin("#e0af68", r), s.view.rows) == 2
+    @test count(r -> occursin("#e0af68", r), s.view.rows) == 5
 end
 
 @testset "combined rows: later lines change only the rows from the first change on" begin
@@ -68,22 +69,23 @@ end
     n0 = s.view.nentries
     empty!(removed); empty!(pushed)
 
-    # A line of another rank appends one row; the earlier entries are neither removed nor rendered again.
+    # The lines of another rank, one in its log and one on its screen, append two rows; the earlier entries are
+    # neither removed nor rendered again.
     cp_print!(s, 1, "x\r\ny\r\n", 5)
     @test cp_sync!(s.view)
     @test all(first(r) > n0 for r in removed)
-    @test count(r -> occursin("[1]", cp_plain(r)), pushed) == 1
+    @test count(r -> occursin("[1]", cp_plain(r)), pushed) == 2
     @test s.view.rows[1:n0] == base[1:n0]
     @test any(r -> cp_plain(r) == "[1] x", s.view.rows)
 
-    # The primary later prints that line: its row leaves, and a row of the primary's takes its place.
+    # The primary later prints one of those lines: its row leaves, and a row of the primary's takes its place.
     empty!(removed); empty!(pushed)
     cp_print!(s, 0, "x\r\nlast\r\n", 40)
     @test cp_sync!(s.view)
-    @test !any(r -> occursin("[1]", cp_plain(r)), s.view.rows)
+    @test !any(r -> cp_plain(r) == "[1] x", s.view.rows)
     @test "x" in cp_text(s.view.rows)
     @test minimum(first, removed) <= n0 + 1
-    @test cp_text(s.view.rows[1:s.view.nentries]) == ["a", "b", "c", "x"]
+    @test cp_text(s.view.rows[1:s.view.nentries]) == ["a", "b", "c", "[1] y", "x", "last"]
 end
 
 @testset "combined rows: the live rows of the primary rank end the pane" begin
@@ -117,12 +119,131 @@ end
         CP.feed_logs!(s.view, 40)
     end
     CP.publish!(s.view)
-    # Everything of rank 0 and every line of ranks 1 and 2 (none equals one of rank 0's) are in the pane.
-    @test count(r -> !startswith(cp_plain(r), "["), s.view.rows[1:s.view.nentries]) == length(s.logs[1])
-    @test count(r -> occursin("[1] ", cp_plain(r)), s.view.rows) == length(s.logs[2])
-    @test count(r -> occursin("[2] ", cp_plain(r)), s.view.rows) == length(s.logs[3])
+    # Every line of every rank (none equals one of rank 0's) is in the pane: the entries of the logs, and the last
+    # line, which is still on the screen above the cursor.
+    @test all(length(l.entries) == 29 for l in s.logs)
+    @test count(r -> !startswith(cp_plain(r), "["), s.view.rows[1:s.view.nentries]) == 30
+    @test count(r -> occursin("[1] ", cp_plain(r)), s.view.rows) == 30
+    @test count(r -> occursin("[2] ", cp_plain(r)), s.view.rows) == 30
     @test_throws "must be empty" CP.CombinedView(0:1, s.logs[1:2], 0, CP_PM.Pane(s.logs[1], 2); rows = ["x"])
     @test_throws "was given for rank" CP.CombinedView([1, 0], s.logs[1:2], 0, CP_PM.Pane(s.logs[1], 2))
+end
+
+# Logs of `n` ranks whose screens have `rows` rows, with the primary's pane attached, like `cp_setup`.
+cp_setup_rows(n, rows; primary = 0) = begin
+    logs = [CP_LL.RankLog(r) for r in 0:(n - 1)]
+    terms = [CP_LL.begin_session!(l, 1, rows, 60) for l in logs]
+    pane = CP_PM.Pane(logs[primary + 1], rows)
+    CP_PM.attach!(pane, terms[primary + 1])
+    (; logs, terms, view = CP.CombinedView(0:(n - 1), logs, primary, pane))
+end
+
+@testset "combined rows: output that is still on the screens of the ranks" begin
+    # Every rank prints its number, which stays on its screen: nothing has reached a log.
+    s = cp_setup_rows(4, 10)
+    for r in 0:3
+        cp_print!(s, r, "$r\r\njulia> ", 10 + r)
+    end
+    @test all(isempty(l.entries) for l in s.logs)
+    @test cp_sync!(s.view)
+    text = cp_text(s.view.rows)
+    @test text == ["0", "[1] 1", "[2] 2", "[3] 3", "julia>"]
+    @test s.view.nentries == 4
+    # The same text on every rank, such as a prompt or an echoed command, is one row, and the cursor's line
+    # is not compared.
+    s = cp_setup_rows(3, 10)
+    for r in 0:2
+        cp_print!(s, r, "julia> sqrt(2)\r\n", 5 + r)
+        cp_print!(s, r, r == 0 ? "1.414\r\n\r\njulia> " : "1.4$r\r\n\r\njulia> ", 10 + r)
+    end
+    cp_sync!(s.view)
+    @test cp_text(s.view.rows) == ["julia> sqrt(2)", "1.414", "", "[1] 1.41", "[2] 1.42", "julia>"]
+    # A rank's unfinished line is not shown until it is finished.
+    cp_print!(s, 1, "\r\e[2Kwaiting: ", 20)
+    cp_sync!(s.view)
+    @test !any(contains("waiting"), cp_text(s.view.rows))
+    cp_print!(s, 1, "done\r\n", 21)
+    cp_sync!(s.view)
+    @test "[1] waiting: done" in cp_text(s.view.rows)
+end
+
+@testset "combined rows: a line moves from the screen into the log without a change" begin
+    s = cp_setup_rows(3, 4)
+    cp_print!(s, 0, "0\r\nprompt", 10)
+    cp_print!(s, 1, "1\r\nprompt", 11)
+    cp_print!(s, 2, "2\r\nprompt", 12)
+    cp_sync!(s.view)
+    @test cp_text(s.view.rows) == ["0", "[1] 1", "[2] 2", "prompt"]
+    before = copy(s.view.rows[1:3])
+    # Rank 1 prints more, so that its first line leaves the screen: the rows before the new ones are as they were.
+    cp_print!(s, 1, "\r\nb\r\nc\r\nd\r\nprompt", 30)
+    @test length(s.logs[2].entries) >= 1
+    cp_sync!(s.view)
+    text = cp_text(s.view.rows)
+    @test text[1:3] == ["0", "[1] 1", "[2] 2"]
+    @test s.view.rows[1:3] == before
+    @test count(==("[1] 1"), text) == 1
+    # Rank 1 finished its prompt line, which the primary has not.
+    @test text[4:end] == ["[1] prompt", "[1] b", "[1] c", "[1] d", "prompt"]
+    # Every line is shown once, whatever the pass at which it left the screen.
+    cp_print!(s, 1, "\r\n" * join(("x$i" for i in 1:12), "\r\n") * "\r\n", 40)
+    cp_sync!(s.view)
+    text = cp_text(s.view.rows)
+    for line in ("1", "b", "c", "d")
+        @test count(==("[1] $line"), text) == 1
+    end
+    @test count(==("[1] prompt"), text) == 2
+    @test count(contains("x"), text) == 12
+end
+
+@testset "combined rows: rows rewritten in place replace their earlier text" begin
+    s = cp_setup_rows(2, 10)
+    cp_print!(s, 0, "head\r\nprogress 0%\r\nprompt", 1)
+    cp_print!(s, 1, "head\r\nprogress 0%\r\nprompt", 1)
+    cp_sync!(s.view)
+    @test cp_text(s.view.rows) == ["head", "progress 0%", "prompt"]
+    for k in 1:3
+        cp_print!(s, 1, "\e[2;1H\e[2Kprogress $(k * 30)%\e[3;7H", 2 + k)
+        cp_sync!(s.view)
+    end
+    # The primary's own rows are replaced the same way.
+    @test cp_text(s.view.rows) == ["head", "progress 0%", "[1] progress 90%", "prompt"]
+    cp_print!(s, 0, "\e[2;1H\e[2Kprogress 90%\e[3;7H", 9)
+    cp_sync!(s.view)
+    @test cp_text(s.view.rows) == ["head", "progress 90%", "prompt"]
+    # Text on the alternate screen is not output of the rank.
+    cp_print!(s, 1, "\e[?1049hFULL SCREEN\r\nmore\r\n", 10)
+    cp_sync!(s.view)
+    @test cp_text(s.view.rows) == ["head", "progress 90%", "prompt"]
+    cp_print!(s, 1, "\e[?1049l", 11)
+    cp_sync!(s.view)
+    @test cp_text(s.view.rows) == ["head", "progress 90%", "prompt"]
+end
+
+@testset "combined rows: the primary's lines are rows of the stream, and only its cursor line and below are live" begin
+    s = cp_setup_rows(2, 10)
+    cp_print!(s, 0, "a\r\nb\r\nprompt> ab", 1)
+    cp_sync!(s.view)
+    @test cp_text(s.view.rows) == ["a", "b", "prompt> ab"]
+    @test s.view.nentries == 2
+    @test length(CP.live_rows(s.view)) == 1
+    # While the stream does not hold the tail of the primary, its screen rows are all live.
+    s.view.tail_in_stream = false
+    @test length(CP.live_rows(s.view)) == 3
+    # An unread backlog withholds the tail until the log is read.
+    s = cp_setup_rows(2, 2)
+    cp_print!(s, 0, "a\r\nb\r\nc\r\nprompt", 1)
+    @test CP.feed_logs!(s.view, 1) == 1
+    @test !s.view.tail_in_stream
+    CP.publish!(s.view)
+    @test cp_text(s.view.rows)[end] == "prompt"
+    while CP.backlog(s.view) > 0
+        CP.feed_logs!(s.view, 1)
+    end
+    CP.feed_logs!(s.view, 1)
+    @test s.view.tail_in_stream
+    CP.publish!(s.view)
+    @test cp_text(s.view.rows) == ["a", "b", "c", "prompt"]
 end
 
 # The window tests use the fake job: every rank echoes what it is sent, so lines sent to chosen ranks are that
@@ -171,7 +292,9 @@ cpw_send!(mpi, rank, text) = MT_GUI.send_bytes!(mpi.views[rank + 1], cp_bytes(te
             @test "[2] own 2" in entries
             @test "[1,3] pair" in entries
             @test count(contains("common"), entries) == 30
-            @test length(entries) == length(mpi.views[1].session.log) + 2
+            # The primary's log and tail, and the two lines of other ranks that it did not print.
+            primary_log = mpi.views[1].session.log
+            @test length(entries) == length(primary_log) + length(CP_LL.tail_lines(primary_log)) + 2
 
             # Output that arrives while combined is merged as it comes.
             cpw_send!(mpi, 3, "late 3\r\n" * join(("fill $i" for i in 1:30), "\r\n") * "\r\n")
@@ -231,4 +354,74 @@ end
         end
     end
     @test mt_fake_processes_gone()
+end
+
+@testset "combined pane in a window: short output that stays on the screens is shown" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, 4; launch_options = MT_OPTIONS)
+        try
+            mpi = cpw_start!(win)
+            tab = only(t for t in win.tabs.tabs if t.kind === :mpi)
+            MT_GUI.set_mode_tab!(win, tab.id, "combined")
+            # Each rank prints its number, which stays on its screen. The fake ranks write a line feed without
+            # a carriage return, so the lines are indented by the width of what came before.
+            for r in 0:3
+                cpw_send!(mpi, r, "$r\r\n")
+            end
+            labelled(rows, r) = any(row -> occursin(Regex("^\\[$r\\]\\s+$r\$"), row), rows)
+            mt_run_until(() -> all(labelled(cpw_rows(mpi), r) for r in 1:3) && "0" in cpw_rows(mpi), win)
+            @test all(length(v.session.log) == 0 for v in mpi.views)
+            rows = cpw_rows(mpi)
+            @test count(==("0"), rows) == 1
+            @test count(==("resize 25 100"), rows) == 1
+            @test count(row -> startswith(row, "["), rows) == 3
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+    @test mt_fake_processes_gone()
+end
+
+# Ranks that run julia under a real mpiexec, as in test_mpi_launcher.jl. Each prints the number of its rank, so
+# the output of every rank differs, and short enough to stay on the rank's screen.
+if Sys.which("mpiexec") === nothing
+    @info "no mpiexec on PATH: the combined pane with julia ranks was not run"
+else
+    @testset "combined pane in a window: julia ranks that print their rank numbers" begin
+        withenv("XDG_RUNTIME_DIR" => get(ENV, "XDG_RUNTIME_DIR", tempdir())) do
+            win = MT_GUI.WindowState("", nothing, 3; launch_options = (launcher = Cmd([Sys.which("mpiexec")]), timeout = 180))
+            try
+                MT_GUI.open_mpi_tab!(win)
+                mpi = mt_mpi(win)
+                tab = only(t for t in win.tabs.tabs if t.kind === :mpi)
+                mt_run_until(() -> mpi.status !== :starting, win; timeout = 180)
+                mt_size!(win)
+                MT_GUI.set_mode_tab!(win, tab.id, "combined")
+                prompt(v) = any(l -> startswith(l, "julia>"), MT_VT.screen_lines(v.session.repl.term))
+                mt_run_until(() -> all(prompt, mpi.views), win; timeout = 180)
+                MT_GUI.combined_paste!(win, tab.id, "println(ENV[\"OMPI_COMM_WORLD_RANK\"])")
+                MT_GUI.combined_key!(win, tab.id, 0x01000004, "\r", 0)
+                labelled(rows, r) = any(==("[$r] $r"), rows)
+                mt_run_until(() -> all(labelled(cpw_rows(mpi), r) for r in 1:2) && "0" in cpw_rows(mpi), win; timeout = 120)
+                # A rank can complete a line, such as the blank line after its output, a pass before the primary
+                # completes the same line, and the line is labelled until then. Let the rows settle.
+                settled = time() + 1
+                while time() < settled
+                    MT_GUI.check_failure!(win)
+                    MT_GUI.service!(win)
+                    sleep(0.005)
+                end
+                rows = cpw_rows(mpi)
+                # The echoed command and the prompt are the same on every rank, and so appear once.
+                @test count(startswith("julia> println("), rows) == 1
+                @test count(==("0"), rows) == 1
+                @test count(startswith("["), rows) == 2
+                @test all(length(v.session.log) == 0 for v in mpi.views)
+                @test win.failure === nothing
+            finally
+                MT_GUI.shutdown!(win)
+            end
+        end
+    end
 end

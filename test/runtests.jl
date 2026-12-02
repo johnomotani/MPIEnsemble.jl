@@ -31,6 +31,7 @@ using MPIEnsemble
     include("test_rank_entry.jl")
     include("test_settings.jl")
     include("test_settings_dialog.jl")
+    include("test_appearance.jl")
     include("test_wrapper.jl")
     include("test_mpi_launcher.jl")
 end

@@ -190,6 +190,8 @@ mutable struct WindowState
     # `locations` holds the settings files, and `shortcuts` the effective shortcut of each action (see `Settings`).
     const locations::Settings.Locations
     shortcuts::Dict{Symbol, Settings.ShortcutState}
+    # The appearance settings, which are read when the window opens (see `Settings.load_appearance`).
+    appearance::Settings.AppearanceState
 end
 
 function WindowState(startup_input::AbstractString, tall_rows::Union{Nothing, Int},
@@ -217,8 +219,9 @@ function WindowState(startup_input::AbstractString, tall_rows::Union{Nothing, In
     QML.addrole!(rows, "ended", tab_ended)
     win = WindowState(TabSet.Tabs(), Dict{Int, TabView}(), Set{Int}(), rows, pane_model(), mpi_tab_model(),
         props, tall_rows, String(startup_input), launch_options, rank_count, command, true, Int[], nothing, 0, 1,
-        locations, Settings.default_shortcuts())
+        locations, Settings.default_shortcuts(), Settings.default_appearance())
     sync_shortcut_props!(win)
+    sync_appearance_props!(win)
     return win
 end
 
@@ -361,8 +364,9 @@ end
 
 Open the window and run the Qt event loop on the calling thread until the window is closed. Must be called
 from the main thread, not from an `@async` task. Throws an error if a window is already open in this process.
-The shortcuts are read from the settings files before the window opens (see `Settings`). A settings file that
-cannot be read, or holds an invalid value, throws `Settings.SettingsError` and no window opens.
+The shortcuts and the appearance settings are read from the settings files before the window opens (see
+`Settings`). A settings file that cannot be read, or holds an invalid value, throws `Settings.SettingsError` and
+no window opens.
 
 `rank_count` sets the window's only tab at start-up. `0` opens a serial Julia REPL tab, and a positive integer
 opens an MPI tab that launches that many ranks, each running `command` (see `open_mpi_tab!`). Empty `command`
@@ -443,6 +447,7 @@ function run_single_repl(; startup_input::AbstractString = "", tall_rows = nothi
     WINDOW_OPEN[] && error("the MPIEnsemble window is already open in this process")
     win = WindowState(startup_input, tall, ranks; command = cmd)
     reload_shortcuts!(win)
+    reload_appearance!(win)
     register_functions!(win)
     WINDOW_OPEN[] = true
     try
@@ -520,6 +525,10 @@ function register_functions!(win::WindowState)
             :select => (String(select), Bool(select_local)),
             :zoom => (String(zoom), Bool(zoom_local)),
             :reset => (String(reset), Bool(reset_local)))), win, "unexpected error"))
+    QML.qmlfunction("openAppearance", () -> guarded(() -> appearance_dialog_open!(win), win, "unexpected error"))
+    QML.qmlfunction("applyAppearance", (maximise, maximise_local, width, height, size_local) ->
+        guarded(() -> appearance_dialog_apply!(win, Bool(maximise), Bool(maximise_local), String(width),
+            String(height), Bool(size_local)), win, "unexpected error"))
     return nothing
 end
 
@@ -1650,6 +1659,55 @@ function shortcut_dialog_apply!(win::WindowState, drafts)
         return err.msg
     end
     sync_shortcut_props!(win)
+    return ""
+end
+
+# Load the appearance settings into `win`, and set the properties that QML reads. A settings file that cannot be read,
+# or that holds an invalid value, throws `Settings.SettingsError`, and `win` is then unchanged.
+function reload_appearance!(win::WindowState)
+    win.appearance = Settings.load_appearance(win.locations)
+    sync_appearance_props!(win)
+    return nothing
+end
+
+# Set the properties that the Appearance dialog and the window's start-up read: the effective values, and for each
+# setting where it comes from and whether it is stored for this project. `windowWidth` and `windowHeight` are in
+# characters. The local-project availability is in the properties set by `sync_shortcut_props!`.
+function sync_appearance_props!(win::WindowState)
+    a = win.appearance
+    win.props["maximiseWindow"] = a.maximise.value
+    win.props["maximiseSource"] = Settings.source_label(a.maximise.source)
+    win.props["maximiseLocal"] = a.maximise.local_value !== nothing
+    win.props["windowWidth"] = a.size.value.width
+    win.props["windowHeight"] = a.size.value.height
+    win.props["sizeSource"] = Settings.source_label(a.size.source)
+    win.props["sizeLocal"] = a.size.local_value !== nothing
+    return nothing
+end
+
+# Called when the Appearance dialog opens: the settings are read again, so that the dialog shows what the files hold.
+# Returns the error for the dialog, or "" when they were read.
+function appearance_dialog_open!(win::WindowState)
+    try
+        reload_appearance!(win)
+    catch err
+        err isa Settings.SettingsError || rethrow()
+        return err.msg
+    end
+    return ""
+end
+
+# Called from the Appearance dialog's OK button (see `Settings.apply_appearance`). Returns the error for the dialog, or
+# "" when the settings were stored. Nothing is written when the dialog's values are invalid.
+function appearance_dialog_apply!(win::WindowState, maximise::Bool, maximise_local::Bool, width::AbstractString,
+        height::AbstractString, size_local::Bool)
+    try
+        win.appearance = Settings.apply_appearance(win.locations; maximise, maximise_local, width, height, size_local)
+    catch err
+        (err isa ArgumentError || err isa Settings.SettingsError) || rethrow()
+        return err.msg
+    end
+    sync_appearance_props!(win)
     return ""
 end
 

@@ -18,9 +18,9 @@ import jlqml
 // Each MPI tab has its own job, Kill MPI and Restart MPI buttons, and rank panes; see MpiTabView.qml.
 Controls.ApplicationWindow {
     id: win
-    width: 960
-    height: 600
-    visible: true
+    // Hidden until its size is set at start-up (see Component.onCompleted), so that it does not first appear
+    // at another size.
+    visible: false
     title: "MPIEnsemble"
     color: "#1a1b26"
 
@@ -49,7 +49,30 @@ Controls.ApplicationWindow {
         id: primaryRankDialog
     }
 
+    // Shows and edits the window's appearance, from the Settings menu (see AppearanceDialog.qml).
+    AppearanceDialog {
+        id: appearanceDialog
+    }
+
+    // The metrics of the monospace font that the panes use (see Pane.qml), which convert the window size in characters
+    // to pixels.
+    TextMetrics {
+        id: cellMetrics
+        font.family: "monospace"
+        font.pixelSize: 13
+        text: "MMMMMMMMMM"
+    }
+
+    // Sets the window's size and shows it. The size is the Appearance setting, in characters, of the window's outer
+    // size, so the menu bar and the tab bar take part of its height. The window is maximised when the setting says
+    // so, and its size is then the one it returns to.
     Component.onCompleted: {
+        win.width = windowProps.windowWidth * cellMetrics.advanceWidth / 10
+        win.height = windowProps.windowHeight * Math.ceil(cellMetrics.height)
+        if (windowProps.maximiseWindow)
+            win.showMaximized()
+        else
+            win.show()
         if (windowProps.askLaunch)
             launchDialog.open()
     }
@@ -122,6 +145,11 @@ Controls.ApplicationWindow {
             MenuEntry {
                 text: "Shortcuts..."
                 onTriggered: settingsDialog.open()
+            }
+
+            MenuEntry {
+                text: "Appearance..."
+                onTriggered: appearanceDialog.open()
             }
         }
         // The display mode of the selected MPI tab. The items are disabled for a serial REPL tab, or with no tab.

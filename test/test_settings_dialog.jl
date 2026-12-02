@@ -151,3 +151,41 @@ end
     @test SD_GUI.capture_key_result(0x01000000, 0) == "cancel"
     @test SD_GUI.capture_key_result(0x01000001, 0) == "error:\"Tab\" is not a key in \"Tab\"; use F1 to F12, a letter or a digit"
 end
+
+@testset "appearance dialog: with no settings files the window has the built-in size and maximises" begin
+    locations, root = sd_locations()
+    win = SD_GUI.WindowState("", nothing, nothing; locations)
+    @test win.props["maximiseWindow"] == true
+    @test win.props["maximiseSource"] == "built-in default"
+    @test win.props["maximiseLocal"] == false
+    @test win.props["windowWidth"] == 123
+    @test win.props["windowHeight"] == 33
+    @test win.props["sizeSource"] == "built-in default"
+    @test SD_GUI.appearance_dialog_open!(win) == ""
+    @test !ispath(joinpath(root, "config"))
+end
+
+@testset "appearance dialog: OK stores the global size, and an invalid size is refused with nothing stored" begin
+    locations, root = sd_locations()
+    win = SD_GUI.WindowState("", nothing, nothing; locations)
+    @test SD_GUI.appearance_dialog_apply!(win, false, false, "100", "30", false) == ""
+    @test win.props["maximiseWindow"] == false
+    @test win.props["windowWidth"] == 100
+    @test win.props["windowHeight"] == 30
+    @test win.props["sizeSource"] == "global file"
+    @test SD_GUI.appearance_dialog_apply!(win, false, false, "0", "30", false) ==
+          "Default window width must be a whole number of characters, at least 1; got \"0\""
+    @test win.props["windowWidth"] == 100
+    @test SD_GUI.appearance_dialog_open!(win) == ""
+    @test win.props["windowWidth"] == 100
+end
+
+@testset "appearance dialog: a ticked box stores this project's size, which the window then shows" begin
+    locations, root = sd_locations()
+    win = SD_GUI.WindowState("", nothing, nothing; locations)
+    @test SD_GUI.appearance_dialog_apply!(win, true, false, "90", "20", true) == ""
+    @test win.props["sizeLocal"] == true
+    @test win.props["sizeSource"] == "this project"
+    @test win.props["windowWidth"] == 90
+    @test win.props["windowHeight"] == 20
+end

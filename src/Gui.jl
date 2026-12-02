@@ -18,6 +18,8 @@ using QML
 import ..ReplSession
 import ..ReplPane
 import ..TabSet
+import ..Settings
+import ..RankEntry
 import ..MpiLauncher
 import ..RankSpec: split_command, shell_join
 using ..ReplSession: describe_exit, has_ended, is_started
@@ -89,7 +91,9 @@ Both are read by `route_targets`, and the other rank panes are hidden while a ra
 `show_selection!`). `selected` is the rank that the user has selected with its Select button, or `nothing`
 when no rank has been selected. `select_rank!` and `toggle_rank!` change `selected`, and `targets` with it: while
 `selected` is a rank, `targets` is that rank alone. The two are kept apart because a job with one rank
-has that rank as its only target without any selection.
+has that rank as its only target without any selection. `entry` is the pane-number entry in progress (see
+`RankEntry`), or `nothing`, and `entry_error` is the message that its last Enter or key gave, or `nothing`. Both are
+shown in the tab's bar (see `sync_entry_props!`).
 """
 mutable struct MpiTab
     const nranks::Int
@@ -105,6 +109,8 @@ mutable struct MpiTab
     targets::Set{Int}
     selected::Union{Nothing, Int}
     zoomed::Union{Nothing, Int}
+    entry::Union{Nothing, RankEntry.Entry}
+    entry_error::Union{Nothing, String}
 end
 
 function MpiTab(nranks::Int, command::Vector{String} = String[])
@@ -117,8 +123,10 @@ function MpiTab(nranks::Int, command::Vector{String} = String[])
     props["columns"] = rank_columns(nranks)
     props["zoomed"] = false
     props["command"] = command_display(command)
+    props["entry"] = ""
+    props["entryError"] = ""
     return MpiTab(nranks, command, TabView[], pane_model(), props, :starting, nothing, nothing, nothing, nothing,
-        Set{Int}(), nothing, nothing)
+        Set{Int}(), nothing, nothing, nothing, nothing)
 end
 
 # The command of an MPI tab as the tab shows it. The default command is named as such.
@@ -154,10 +162,14 @@ mutable struct WindowState
     failure::Any
     offset::Int
     next_pane_id::Int
+    # `locations` holds the settings files, and `shortcuts` the effective shortcut of each action (see `Settings`).
+    const locations::Settings.Locations
+    shortcuts::Dict{Symbol, Settings.ShortcutState}
 end
 
 function WindowState(startup_input::AbstractString, tall_rows::Union{Nothing, Int},
-        rank_count::Union{Nothing, Int}; launch_options::NamedTuple = NamedTuple(), command::Vector{String} = String[])
+        rank_count::Union{Nothing, Int}; launch_options::NamedTuple = NamedTuple(), command::Vector{String} = String[],
+        locations::Settings.Locations = Settings.Locations())
     props = QML.JuliaPropertyMap()
     props["selected"] = 0
     props["selectedPane"] = 0
@@ -173,8 +185,11 @@ function WindowState(startup_input::AbstractString, tall_rows::Union{Nothing, In
     QML.addrole!(rows, "tabId", t -> t.id)
     QML.addrole!(rows, "tabTitle", t -> TabSet.tab_label(t, tab_ended(t)))
     QML.addrole!(rows, "ended", tab_ended)
-    return WindowState(TabSet.Tabs(), Dict{Int, TabView}(), Set{Int}(), rows, pane_model(), mpi_tab_model(),
-        props, tall_rows, String(startup_input), launch_options, rank_count, command, true, Int[], nothing, 0, 1)
+    win = WindowState(TabSet.Tabs(), Dict{Int, TabView}(), Set{Int}(), rows, pane_model(), mpi_tab_model(),
+        props, tall_rows, String(startup_input), launch_options, rank_count, command, true, Int[], nothing, 0, 1,
+        locations, Settings.default_shortcuts())
+    sync_shortcut_props!(win)
+    return win
 end
 
 # The model of the open MPI tabs that QML repeats. The roles are the required properties of MpiTabView.qml.
@@ -294,6 +309,8 @@ end
 
 Open the window and run the Qt event loop on the calling thread until the window is closed. Must be called
 from the main thread, not from an `@async` task. Throws an error if a window is already open in this process.
+The shortcuts are read from the settings files before the window opens (see `Settings`). A settings file that
+cannot be read, or holds an invalid value, throws `Settings.SettingsError` and no window opens.
 
 `rank_count` sets the window's only tab at start-up. `0` opens a serial Julia REPL tab, and a positive integer
 opens an MPI tab that launches that many ranks, each running `command` (see `open_mpi_tab!`). Empty `command`
@@ -373,6 +390,7 @@ function run_single_repl(; startup_input::AbstractString = "", tall_rows = nothi
     cmd = check_startup_command(command, ranks)
     WINDOW_OPEN[] && error("the MPIEnsemble window is already open in this process")
     win = WindowState(startup_input, tall, ranks; command = cmd)
+    reload_shortcuts!(win)
     register_functions!(win)
     WINDOW_OPEN[] = true
     try
@@ -429,6 +447,16 @@ function register_functions!(win::WindowState)
     QML.qmlfunction("restartMpi", id -> tab_call(tab_id -> restart_mpi!(win, tab_id), win, id, nothing))
     QML.qmlfunction("toggleRank", id -> pane_call(view -> toggle_rank_pane!(win, view), win, id, nothing))
     QML.qmlfunction("toggleZoom", id -> pane_call(view -> toggle_zoom_pane!(win, view), win, id, nothing))
+    QML.qmlfunction("shortcutKey", (id, key, modifiers) ->
+        pane_call(view -> shortcut_key_pane!(win, view, Int(key), Int(modifiers)), win, id, false))
+    QML.qmlfunction("openShortcuts", () -> guarded(() -> shortcut_dialog_open!(win), win, "unexpected error"))
+    QML.qmlfunction("captureShortcut", (key, modifiers) ->
+        guarded(() -> capture_key_result(key, modifiers), win, "error:unexpected error"))
+    QML.qmlfunction("applyShortcuts", (select, select_local, zoom, zoom_local, reset, reset_local) ->
+        guarded(() -> shortcut_dialog_apply!(win, Dict{Symbol, Tuple{String, Bool}}(
+            :select => (String(select), Bool(select_local)),
+            :zoom => (String(zoom), Bool(zoom_local)),
+            :reset => (String(reset), Bool(reset_local)))), win, "unexpected error"))
     return nothing
 end
 
@@ -1077,6 +1105,74 @@ function sync_selection_props!(mpi::MpiTab)
     return nothing
 end
 
+# Messages for the outcomes of `RankEntry.key_step` that are errors. The entry stays open after each of them.
+const ENTRY_ERRORS = Dict{Symbol, String}(
+    :invalid => "Type a pane number, then Enter. Escape cancels.",
+    :too_long => "A pane number has at most $(RankEntry.MAX_DIGITS) digits.")
+
+# Set the properties that QML reads for the pane-number entry: the prompt while the entry is in progress, and the
+# error that the last key or Enter gave. Both are empty when there is nothing to show.
+function sync_entry_props!(mpi::MpiTab)
+    entry = mpi.entry
+    prompt = entry === nothing ? "" :
+        "$(Settings.LABELS[entry.action]) pane: $(entry.digits)  (Enter applies, Escape cancels)"
+    prompt == mpi.props["entry"] || (mpi.props["entry"] = prompt)
+    error_text = mpi.entry_error === nothing ? "" : mpi.entry_error
+    error_text == mpi.props["entryError"] || (mpi.props["entryError"] = error_text)
+    return nothing
+end
+
+# The pane that Enter applies the entry to, or the message that says why there is none. `digits` is the number that
+# the entry holds. Pane numbers are the ranks, as the pane labels show them.
+function entry_target(mpi::MpiTab, digits::AbstractString)
+    isempty(digits) && return "Type a pane number before Enter."
+    rank = parse(Int, digits)
+    0 <= rank < mpi.nranks || return "There is no pane $rank. This MPI tab has panes 0 to $(mpi.nranks - 1)."
+    i = findfirst(v -> v.rank == rank, mpi.views)
+    i === nothing && return "Pane $rank has not started yet."
+    return mpi.views[i]
+end
+
+# Apply the entry of `mpi` to its pane, with the Select or Zoom button's function for the entry's action, and leave
+# the entry mode. An entry that names no pane keeps the mode, and shows the reason.
+function apply_entry!(win::WindowState, mpi::MpiTab)
+    entry = mpi.entry
+    target = entry_target(mpi, entry.digits)
+    if target isa String
+        mpi.entry_error = target
+    else
+        entry.action === :select ? toggle_rank_pane!(win, target) : toggle_zoom_pane!(win, target)
+        mpi.entry = nothing
+        mpi.entry_error = nothing
+    end
+    sync_entry_props!(mpi)
+    return nothing
+end
+
+# Called from QML for each key press in a rank pane, before the pane sends it (see Pane.qml). A Select or Zoom
+# shortcut starts the pane-number entry of its MPI tab, and while the entry is in progress every key is handled here.
+# Returns true when the key was handled, so that no rank receives it. A pane of a REPL tab handles no key.
+function shortcut_key_pane!(win::WindowState, view::TabView, key::Integer, modifiers::Integer)
+    mpi = mpi_tab_of(win, view)
+    mpi === nothing && return false
+    return shortcut_key!(win, mpi, key, modifiers)
+end
+
+# Handle a key press in the MPI tab `mpi` (see `shortcut_key_pane!`). Returns whether the key was handled.
+function shortcut_key!(win::WindowState, mpi::MpiTab, key::Integer, modifiers::Integer)
+    action = Settings.shortcut_action(key, modifiers, win.shortcuts)
+    next, outcome = RankEntry.key_step(mpi.entry, key, modifiers, action)
+    outcome === :pass && return false
+    if outcome === :apply
+        apply_entry!(win, mpi)
+        return true
+    end
+    mpi.entry = next
+    mpi.entry_error = get(ENTRY_ERRORS, outcome, nothing)
+    sync_entry_props!(mpi)
+    return true
+end
+
 # Deliver input from the focused pane `view`, by calling `send(target)` for each pane that receives it.
 # In a REPL tab that is `view` alone. In an MPI tab it is every pane from `route_targets`, and the result is
 # whether `send` succeeded for `view`, which is false when `view` does not receive input.
@@ -1196,6 +1292,75 @@ function scrolled!(view::TabView, first, count, at_end)
     shift = user_scrolled!(view.session.pane, Int(first), Int(count), Bool(at_end))
     sync_props!(view)
     return shift
+end
+
+# Load the shortcuts from the settings files into `win`, and set the properties that QML reads. A settings file that
+# cannot be read, or that holds an invalid value, throws `Settings.SettingsError`, and `win` is then unchanged.
+function reload_shortcuts!(win::WindowState)
+    win.shortcuts = Settings.load_shortcuts(win.locations)
+    sync_shortcut_props!(win)
+    return nothing
+end
+
+# Set the properties that the Shortcuts dialog reads. For each action these are its effective shortcut, where it
+# comes from, its value without the local layer, and whether it has a local value. `localAvailable` says whether a
+# shortcut can be stored in the local project, `localReason` says why not, and `localRule` says which rule chose the
+# project.
+function sync_shortcut_props!(win::WindowState)
+    for a in Settings.ACTIONS
+        st = win.shortcuts[a]
+        name = "shortcut" * Settings.LABELS[a]
+        win.props[name] = st.value
+        win.props[name * "Source"] = Settings.source_label(st.source)
+        win.props[name * "Inherited"] = st.inherited
+        win.props[name * "Local"] = st.local_value !== nothing
+    end
+    project = win.locations.project
+    reason = Settings.local_unavailable_reason(project)
+    win.props["localAvailable"] = reason === nothing
+    win.props["localReason"] = reason === nothing ? "" : reason
+    win.props["localFile"] = reason === nothing ? Settings.local_preferences_file(project.file) : ""
+    win.props["localRule"] = project.rule
+    return nothing
+end
+
+# Called when the Shortcuts dialog opens: the settings are read again, so that the dialog shows what the files hold.
+# Returns the error for the dialog, or "" when they were read.
+function shortcut_dialog_open!(win::WindowState)
+    try
+        reload_shortcuts!(win)
+    catch err
+        err isa Settings.SettingsError || rethrow()
+        return err.msg
+    end
+    return ""
+end
+
+# Called from the Shortcuts dialog for each key press while a field captures a shortcut (see `Settings.capture_shortcut`).
+# Returns "shortcut:TEXT" with the canonical shortcut, "ignore" for a modifier key alone, "cancel" for Escape, or
+# "error:MESSAGE" for a key that is not a shortcut key, which the dialog shows.
+function capture_key_result(key, modifiers)
+    try
+        kind, text = Settings.capture_shortcut(key, modifiers)
+        return kind === :shortcut ? "shortcut:" * text : String(kind)
+    catch err
+        err isa ArgumentError || rethrow()
+        return "error:" * err.msg
+    end
+end
+
+# Called from the Shortcuts dialog's OK button, with the text and the local box of each action (see
+# `Settings.apply_shortcuts`). Returns the error for the dialog, or "" when the shortcuts were stored. Nothing is
+# written when the dialog's values are invalid.
+function shortcut_dialog_apply!(win::WindowState, drafts)
+    try
+        win.shortcuts = Settings.apply_shortcuts(win.locations, drafts)
+    catch err
+        (err isa ArgumentError || err isa Settings.SettingsError) || rethrow()
+        return err.msg
+    end
+    sync_shortcut_props!(win)
+    return ""
 end
 
 # Close every tab's session and complete its log (see `ReplPane.shutdown!`), and shut down every MPI job

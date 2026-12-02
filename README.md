@@ -119,8 +119,9 @@ were opened. Clicking a tab shows its REPL, and the "+" button at the end of the
 another REPL tab and shows it. Each tab has its own REPL, output, scrollback, selection and restart prompt.
 A tab's close button, or a middle-click on the tab, closes it and ends its REPL; the tab to its right is then
 shown, or the tab to its left if there is none. Closing the last tab closes the window, and so does closing
-the window itself, which ends every REPL. Tabs keep running while they are hidden. Tabs have no keyboard
-shortcuts yet, so keys such as Ctrl+Shift+T still go to the REPL as before.
+the window itself, which ends every REPL. Tabs keep running while they are hidden. Apart from the Select and
+Zoom shortcuts of MPI tabs (see below), tabs have no keyboard shortcuts yet, so keys such as Ctrl+Shift+T still go
+to the REPL as before.
 
 Keyboard input goes to the REPL: text, Return,
 Tab, arrows, Home, End, Backspace, Delete, PageUp, PageDown, function keys, and Ctrl and Alt
@@ -133,6 +134,14 @@ the prompt is shown, and other keys are ignored until the REPL restarts. Scrolli
 wheel stops the view following new output; typing returns it to the bottom. An MPI rank's prompt says
 "The command" in place of "Julia", since the rank's command need not be Julia, and a rank cannot be
 restarted on its own.
+
+In an MPI tab, the Select and Zoom shortcuts (default `F1` and `F2`, see Settings) act on a rank pane from the
+keyboard. Press the shortcut, type the pane number, which is the number in the pane's label, and press Enter. The
+pane's Select box or Zoom button then toggles, as a click on it does. The bar above the panes shows the prompt, such
+as "Select pane: 12". Digits add to the number, and Backspace removes one. Escape, or the same shortcut again,
+cancels. A number that names no pane, or no number at all, shows an error in the bar, and the prompt stays open so
+that the number can be corrected. Any other key is refused with a message, and no key typed at the prompt reaches a
+rank. Outside the prompt, a rank pane takes keys as usual. In a serial REPL tab, the shortcuts do nothing.
 
 Programs in the window can ask the terminal for its cursor position, its screen size or its device
 attributes, and the window answers, so a program that waits for the reply does not stall. Those replies
@@ -171,6 +180,67 @@ output. Window resizes change only the columns, unless the pane is taller than t
 effect is that the REPL's `displaysize` reports the tall row count instead of the pane height, so
 output is not truncated to the pane height, and programs that use the terminal height see the tall
 count. An invalid value, such as `0` or `abc`, is an error when the window is opened.
+
+## Settings
+
+The Settings menu has a "Shortcuts..." item, which sets the keys of three actions: Select (default `F1`), Zoom
+(default `F2`) and Reset (default `F3`). Each action needs its own shortcut.
+
+In the dialog, a shortcut is set by pressing it: click a field, or use Tab to move to it, and press the key
+combination, for example `F2`, `Ctrl+A` or `Ctrl+Meta+B`. The first field has the focus when the dialog opens. A field
+with the focus shows a highlighted border. Tab and Shift+Tab move between the fields and the other controls, and
+Return, Enter and Escape keep their usual meanings. A press of a modifier key alone is ignored. Any other key that is
+not a shortcut key, such as Backspace, Delete or a punctuation key, leaves the value unchanged and shows an error in the
+dialog. The Reset button restores the value from the layer below the local one. Select and Zoom apply to MPI tabs (see
+Usage), and take effect as soon as the dialog is closed with OK. Reset has no effect yet.
+
+A shortcut is a key, with optional modifiers before it. The modifiers are any set of `Ctrl`, `Alt`, `Shift` and
+`Meta`, each at most once, in any order, and `Control` is accepted for `Ctrl`. The key is `F1` to `F12`, a letter or
+a digit. In a settings file, the parts may be joined by `+` or `-`, or a mixture of both, and names are not
+case-sensitive: `Ctrl-Meta-b` is read as `Ctrl+Meta+B`. A shortcut is shown and stored in the canonical Qt form, with
+the modifiers in the order `Ctrl`, `Alt`, `Shift`, `Meta`, joined by `+`, and the key in upper case. Two spellings of the
+same shortcut count as one, so they cannot be used for two actions.
+
+Settings have two layers. For each action, the value is the first of these that is set:
+
+1. the local value, in the `[MPIEnsemble]` table of the `LocalPreferences.toml` of the local project (see below), as
+   `shortcut_select`, `shortcut_zoom` or `shortcut_reset`;
+2. the global value, in the `[shortcuts]` table, with keys `select`, `zoom` and `reset`, of `mpiensemble.toml` in the
+   `config` directory of the first depot, which is `~/.julia/config/mpiensemble.toml` by default;
+3. the built-in default.
+
+```toml
+[shortcuts]
+select = "F5"
+```
+
+The global file applies to every instance of MPIEnsemble. A key in `[shortcuts]` that is not one of these three is an
+error, and so is a `shortcut_*` key in the `[MPIEnsemble]` table of a local file that is not one of its three. Other
+tables and keys in either file are kept when MPIEnsemble writes it. Comments are not kept: MPIEnsemble rewrites the
+file, so a comment in it is lost when a setting is changed. An unreadable file, an invalid shortcut, or an unknown
+key stops MPIEnsemble with a message that names the file and the key, and the window does not open. Writing is atomic:
+the new text is written to a temporary file in the same directory, which then replaces the file.
+
+The local project is the one that Julia would use for the directory the program runs from, unless a project is named
+explicitly:
+
+1. the project given with `--project`, or else the one named by the `JULIA_PROJECT` environment variable. A directory
+   names the project in it. `--project` alone, or `@.`, means the project found from the current directory, as in
+   rule 2;
+2. otherwise the project found from the current directory: the first `Project.toml` or `JuliaProject.toml` in it or
+   in one of its parent directories;
+3. otherwise there is no local project.
+
+The Shortcuts dialog shows the file that will be used, and which rule chose it. Local values are stored in the
+`LocalPreferences.toml` in the directory of that project. Writing one does not change `Project.toml`, and a
+`LocalPreferences.toml` left with no content is removed.
+
+In the Shortcuts dialog, ticking "Store for this project only" stores the shortcut in the local project. Unticking the
+box stores it globally, and removes the local value. Reset removes the local value, and the dialog then shows the
+global value or the default. Without a local project, the box is disabled and the dialog says why.
+
+With `ensemble`, the local project is chosen the same way: the shim sets neither `--project` nor `JULIA_PROJECT`, so the
+project is the one found from the directory that `ensemble` runs in, and outside a project there is none.
 
 ## MPI builds
 

@@ -1,0 +1,153 @@
+# The Shortcuts dialog's results, as the window handles them (Gui.jl): the properties that the dialog reads, and the
+# results of its open and OK calls. The dialog itself is QML and is not run here. Every settings file and project is in
+# a temporary directory.
+
+# Loading QML creates a QGuiApplication, which needs a Qt platform plugin; the offscreen one needs no display.
+withenv("QT_QPA_PLATFORM" => "offscreen") do
+    MPIEnsemble.gui_function(:run_single_repl)
+end
+const SD_GUI = Base.invokelatest(getfield, MPIEnsemble, :Gui)
+
+# Locations with the global file in a new temporary root, and a local project in the root's `project` directory when
+# `with_project`. Returns the locations and the root.
+function sd_locations(; with_project::Bool = true)
+    root = mktempdir()
+    @assert Base.current_project(root) === nothing
+    project_dir = joinpath(root, "project")
+    mkpath(project_dir)
+    file = joinpath(project_dir, "Project.toml")
+    write(file, "name = \"Analysis\"\nuuid = \"7b2e4d61-1f3a-4e8c-8b20-9c5d6e7f8a21\"\n")
+    chosen = with_project ? MPIEnsemble.Settings.LocalProject(file, "found upwards from the current directory") :
+        MPIEnsemble.Settings.LocalProject(nothing, "no project was found in the current directory or above it")
+    global_file = joinpath(root, "config", "mpiensemble.toml")
+    return MPIEnsemble.Settings.Locations(global_file = global_file, project = chosen), root
+end
+
+sd_drafts(select, zoom, reset; local_flags = (false, false, false)) = Dict{Symbol, Tuple{String, Bool}}(
+    :select => (select, local_flags[1]), :zoom => (zoom, local_flags[2]), :reset => (reset, local_flags[3]))
+
+# The exception that `f` throws, or `nothing` if it returns.
+function sd_thrown(f)
+    try
+        f()
+    catch err
+        return err
+    end
+    return nothing
+end
+
+@testset "shortcuts dialog: with no settings files the window shows the built-in defaults" begin
+    locations, root = sd_locations()
+    win = SD_GUI.WindowState("", nothing, nothing; locations)
+    @test win.props["shortcutSelect"] == "F1"
+    @test win.props["shortcutZoom"] == "F2"
+    @test win.props["shortcutReset"] == "F3"
+    @test win.props["shortcutSelectSource"] == "built-in default"
+    @test win.props["shortcutSelectLocal"] == false
+    @test win.props["localAvailable"] == true
+    @test win.props["localFile"] == joinpath(root, "project", "LocalPreferences.toml")
+    @test win.props["localRule"] == "found upwards from the current directory"
+    @test SD_GUI.shortcut_dialog_open!(win) == ""
+    @test win.props["shortcutZoomSource"] == "built-in default"
+    @test !ispath(joinpath(root, "config"))
+end
+
+@testset "shortcuts dialog: OK stores the global value, which the dialog then shows from the global file" begin
+    locations, root = sd_locations()
+    win = SD_GUI.WindowState("", nothing, nothing; locations)
+    @test SD_GUI.shortcut_dialog_apply!(win, sd_drafts("F5", "F2", "F3")) == ""
+    @test win.props["shortcutSelect"] == "F5"
+    @test win.props["shortcutSelectSource"] == "global file"
+    @test win.props["shortcutSelectInherited"] == "F5"
+    @test SD_GUI.shortcut_dialog_open!(win) == ""
+    @test win.props["shortcutSelect"] == "F5"
+end
+
+@testset "shortcuts dialog: a ticked box stores this project's value, which overrides the global one" begin
+    locations, root = sd_locations()
+    win = SD_GUI.WindowState("", nothing, nothing; locations)
+    @test SD_GUI.shortcut_dialog_apply!(win, sd_drafts("F5", "F6", "F3"; local_flags = (false, true, false))) == ""
+    @test win.props["shortcutZoom"] == "F6"
+    @test win.props["shortcutZoomSource"] == "this project"
+    @test win.props["shortcutZoomLocal"] == true
+    @test win.props["shortcutZoomInherited"] == "F2"
+    @test win.props["shortcutSelect"] == "F5"
+    @test win.props["shortcutSelectSource"] == "global file"
+    @test SD_GUI.shortcut_dialog_open!(win) == ""
+    @test win.props["shortcutZoomLocal"] == true
+end
+
+@testset "shortcuts dialog: the hyphen form and the canonical form are shown in canonical form" begin
+    locations, root = sd_locations()
+    win = SD_GUI.WindowState("", nothing, nothing; locations)
+    @test SD_GUI.shortcut_dialog_apply!(win, sd_drafts("ctrl-meta-b", "F2", "F3")) == ""
+    @test win.props["shortcutSelect"] == "Ctrl+Meta+B"
+    @test TOML.parsefile(locations.global_file)["shortcuts"] == Dict("select" => "Ctrl+Meta+B")
+end
+
+@testset "shortcuts dialog: an invalid text or a duplicate shows an error, writes nothing, and the dialog stays open" begin
+    locations, root = sd_locations()
+    win = SD_GUI.WindowState("", nothing, nothing; locations)
+    err = SD_GUI.shortcut_dialog_apply!(win, sd_drafts("Ctrl-Ctrl-a", "F2", "F3"))
+    @test err == "Select: Ctrl is given twice in \"Ctrl-Ctrl-a\""
+    err = SD_GUI.shortcut_dialog_apply!(win, sd_drafts("F13", "F2", "F3"))
+    @test occursin("Select: ", err)
+    @test occursin("\"F13\" is not a key", err)
+    err = SD_GUI.shortcut_dialog_apply!(win, sd_drafts("F2", "F2", "F3"))
+    @test err == "Select and Zoom both use F2; each action needs its own shortcut"
+    @test err == SD_GUI.shortcut_dialog_apply!(win, sd_drafts("F2", "f2", "F3"))
+    @test win.props["shortcutSelect"] == "F1"
+    @test !ispath(locations.global_file)
+end
+
+@testset "shortcuts dialog: a local value is refused when there is no local project" begin
+    locations, root = sd_locations(with_project = false)
+    win = SD_GUI.WindowState("", nothing, nothing; locations)
+    @test win.props["localAvailable"] == false
+    @test occursin("there is no project for local settings", win.props["localReason"])
+    @test win.props["localFile"] == ""
+    err = SD_GUI.shortcut_dialog_apply!(win, sd_drafts("F9", "F2", "F3"; local_flags = (true, false, false)))
+    @test occursin("cannot be stored for this project", err)
+    @test !ispath(joinpath(root, "LocalPreferences.toml"))
+end
+
+@testset "shortcuts dialog: a malformed global file is an error shown when the dialog opens, and nothing is replaced" begin
+    locations, root = sd_locations()
+    mkpath(dirname(locations.global_file))
+    write(locations.global_file, "[shortcuts\n")
+    win = SD_GUI.WindowState("", nothing, nothing; locations)
+    err = SD_GUI.shortcut_dialog_open!(win)
+    @test occursin(locations.global_file, err)
+    @test occursin("not valid TOML", err)
+    @test win.props["shortcutSelect"] == "F1"
+    @test read(locations.global_file, String) == "[shortcuts\n"
+    err = sd_thrown(() -> SD_GUI.reload_shortcuts!(win))
+    @test err isa MPIEnsemble.Settings.SettingsError
+end
+
+@testset "shortcuts dialog: Reset drops the local value, which the global file or the default then gives" begin
+    locations, root = sd_locations()
+    mkpath(dirname(locations.global_file))
+    write(locations.global_file, "[shortcuts]\nselect = \"F5\"\n")
+    win = SD_GUI.WindowState("", nothing, nothing; locations)
+    SD_GUI.shortcut_dialog_apply!(win, sd_drafts("F7", "F6", "F3"; local_flags = (true, true, false)))
+    @test win.props["shortcutSelect"] == "F7"
+    @test win.props["shortcutSelectInherited"] == "F5"
+    # The dialog's Reset: the box is unticked and the field shows the inherited value, then OK stores it.
+    @test SD_GUI.shortcut_dialog_apply!(win, sd_drafts("F5", "F6", "F3"; local_flags = (false, true, false))) == ""
+    @test win.props["shortcutSelect"] == "F5"
+    @test win.props["shortcutSelectSource"] == "global file"
+    @test win.props["shortcutSelectLocal"] == false
+    @test win.props["shortcutZoomLocal"] == true
+    @test TOML.parsefile(locations.global_file)["shortcuts"] == Dict("select" => "F5")
+    @test TOML.parsefile(joinpath(root, "project", "LocalPreferences.toml"))["MPIEnsemble"] ==
+        Dict("shortcut_zoom" => "F6")
+end
+
+@testset "shortcuts dialog: a captured key press gives the shortcut, an ignored press, a cancel, or an error" begin
+    @test SD_GUI.capture_key_result(0x01000030 + 8, 0) == "shortcut:F9"
+    @test SD_GUI.capture_key_result(0x42, 0x04000000 | 0x10000000) == "shortcut:Ctrl+Meta+B"
+    @test SD_GUI.capture_key_result(0x01000020, 0) == "ignore"
+    @test SD_GUI.capture_key_result(0x01000000, 0) == "cancel"
+    @test SD_GUI.capture_key_result(0x01000001, 0) == "error:\"Tab\" is not a key in \"Tab\"; use F1 to F12, a letter or a digit"
+end

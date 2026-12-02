@@ -189,8 +189,19 @@ Controls.ApplicationWindow {
                 enabled: windowProps.modeEnabled
                 onTriggered: primaryRankDialog.open()
             }
+            Controls.MenuSeparator {}
             MenuEntry {
-                text: "Rank group..."
+                text: "Rank groups"
+                checkable: true
+                enabled: windowProps.modeEnabled
+                checked: windowProps.mode === "groups"
+                onTriggered: {
+                    Julia.setMode(win.selectedId, "groups")
+                    checked = Qt.binding(() => windowProps.mode === "groups")
+                }
+            }
+            MenuEntry {
+                text: "Add group pane..."
                 enabled: windowProps.modeEnabled
                 onTriggered: rankGroupDialog.open()
             }

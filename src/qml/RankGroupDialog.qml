@@ -2,10 +2,11 @@ import QtQuick
 import QtQuick.Controls as Controls
 import jlqml
 
-// Modal dialog that asks for a rank group of the selected MPI tab, from the Mode menu in Main.qml. The field takes a
-// rank specification: ranks separated by commas, such as 0,2, ranges such as 3-5, and >k for every rank above k. As the
-// text changes, Julia (Julia.rankSpecPreview) gives the ranks that it matches, or the error for the user, which is
-// shown below the field. The dialog has no action yet: Close only closes it. Escape also closes it.
+// Modal dialog that adds a rank group to the selected MPI tab, from the Mode menu in Main.qml. The field takes a rank
+// specification: ranks separated by commas, such as 0,2, ranges such as 3-5, and >k for every rank above k. As the text
+// changes, Julia (Julia.rankSpecPreview) gives the ranks that it matches, or the error for the user, which is shown
+// below the field. OK asks Julia to add the group (Julia.addRankGroup), which returns an error text, shown while the
+// dialog stays open, or "" when the group was added and the dialog closes. Cancel, or Escape, adds nothing.
 Controls.Dialog {
     id: dialog
 
@@ -22,7 +23,7 @@ Controls.Dialog {
     modal: true
     focus: true
     closePolicy: Controls.Popup.CloseOnEscape
-    title: "Rank group"
+    title: "Add group pane"
 
     onAboutToShow: {
         dialog.tabId = windowProps.selected
@@ -32,6 +33,16 @@ Controls.Dialog {
     }
 
     // Asks Julia which ranks the field's text matches, and shows the answer.
+    function confirm() {
+        const error = Julia.addRankGroup(dialog.tabId, field.text)
+        if (error === "")
+            dialog.accept()
+        else {
+            dialog.previewText = error
+            dialog.previewIsError = true
+        }
+    }
+
     function refresh() {
         const reply = Julia.rankSpecPreview(dialog.tabId, field.text)
         const separator = reply.indexOf(":")
@@ -122,10 +133,16 @@ Controls.Dialog {
             anchors.right: parent.right
             anchors.rightMargin: 16
             anchors.verticalCenter: parent.verticalCenter
+            spacing: 8
 
             DialogButton {
-                text: "Close"
+                text: "Cancel"
                 onClicked: dialog.reject()
+            }
+            DialogButton {
+                text: "OK"
+                enabled: field.text !== "" && !dialog.previewIsError
+                onClicked: dialog.confirm()
             }
         }
     }

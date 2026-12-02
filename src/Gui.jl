@@ -76,6 +76,16 @@ mutable struct TabView
     killed::Bool
 end
 
+# A rank group of an MPI tab: the combined output of some of its ranks, shown in a group pane in the groups mode (see
+# `set_mode!`). `ranks` are in increasing order, and the first of them is the primary rank of the group. `rows` is the
+# model of the group pane's rows. `view` is the combined view that fills them, which exists while the tab has panes.
+mutable struct RankGroup
+    const title::String
+    const ranks::Vector{Int}
+    const rows::Any
+    view::Union{Nothing, CombinedPanes.CombinedView}
+end
+
 """
     MpiTab(nranks, command = String[])
 
@@ -100,12 +110,14 @@ zoomed (see `show_selection!`). A zoom does not change `selected`, which takes e
 `routing` property names the receiving ranks while they are fewer than all (see `routing_text`). `entry` is the
 pane-number entry in progress (see `RankEntry`), or `nothing`, and `entry_error` is the message that its last Enter
 or key gave, or `nothing`. Both are shown in the tab's bar (see `sync_entry_props!`).
-`mode` is `:separate`, one pane per rank, or `:combined`, and `primary` is the rank that the combined mode compares
+`mode` is `:separate`, one pane per rank, `:combined`, or `:groups`, and `primary` is the rank that the combined mode compares
 the others with (see `set_mode!` and `set_primary!`). In the combined mode, input goes to every rank, whatever the
 selection or zoom are, and no rank pane is shown: the combined pane is, which shows the output of the primary rank
 and the lines of the other ranks that differ from it. `combined` is its `CombinedPanes.CombinedView`, which exists
 while the mode is combined and the ranks have panes, and `combined_rows` is the model of its rows, which QML shows.
-Both settings are kept while the other mode is in use.
+Both settings are kept while the other mode is in use. In the groups mode, no rank pane is shown: the rank groups
+(`groups`, in the order they were added, and `group_list`, the model that QML repeats) are shown instead, each as a
+group pane of the combined output of its ranks. Input is not routed to the group panes.
 """
 mutable struct MpiTab
     const nranks::Int
@@ -129,6 +141,16 @@ mutable struct MpiTab
     # Times at which input that ends a line was sent in the combined mode (see `CombinedPanes.barrier!`), kept for
     # every combined view of the tab.
     const barriers::Vector{UInt64}
+    # The rank groups of the tab, in the order they were added, and the model of them that QML repeats.
+    const groups::Vector{RankGroup}
+    const group_list::Any
+end
+
+# A model of the rows of a combined view or a group pane, with the role that QML reads.
+function row_model()
+    rows = QML.JuliaItemModel(String[], false)
+    QML.addrole!(rows, "html", identity)
+    return rows
 end
 
 function MpiTab(nranks::Int, command::Vector{String} = String[])
@@ -148,10 +170,12 @@ function MpiTab(nranks::Int, command::Vector{String} = String[])
     props["canReset"] = false
     props["combined"] = false
     props["combinedTitle"] = ""
-    rows = QML.JuliaItemModel(String[], false)
-    QML.addrole!(rows, "html", identity)
+    props["groupMode"] = false
+    group_list = QML.JuliaItemModel(RankGroup[], false)
+    QML.addrole!(group_list, "groupTitle", g -> g.title)
+    QML.addrole!(group_list, "groupRows", g -> QML.QVariant(g.rows))
     return MpiTab(nranks, command, TabView[], pane_model(), props, :starting, nothing, nothing, nothing, nothing,
-        Set{Int}(), nothing, nothing, nothing, :separate, 0, rows, nothing, UInt64[])
+        Set{Int}(), nothing, nothing, nothing, :separate, 0, row_model(), nothing, UInt64[], RankGroup[], group_list)
 end
 
 # The command of an MPI tab as the tab shows it. The default command is named as such.
@@ -232,6 +256,7 @@ function mpi_tab_model()
     QML.addrole!(model, "rankModel", t -> QML.QVariant(t.state.rank_panes))
     QML.addrole!(model, "mpiProps", t -> QML.QVariant(t.state.props.propertymap))
     QML.addrole!(model, "combinedModel", t -> QML.QVariant(t.state.combined_rows))
+    QML.addrole!(model, "groupModel", t -> QML.QVariant(t.state.group_list))
     return model
 end
 
@@ -525,6 +550,8 @@ function register_functions!(win::WindowState)
             :select => (String(select), Bool(select_local)),
             :zoom => (String(zoom), Bool(zoom_local)),
             :reset => (String(reset), Bool(reset_local)))), win, "unexpected error"))
+    QML.qmlfunction("addRankGroup", (id, text) -> guarded(
+        () -> add_rank_group!(win, Int(id), String(text)), win, "unexpected error"))
     QML.qmlfunction("rankSpecPreview", (id, text) -> guarded(
         () -> rank_spec_preview(win, Int(id), String(text)), win, "error:unexpected error"))
     QML.qmlfunction("openAppearance", () -> guarded(() -> appearance_dialog_open!(win), win, "unexpected error"))
@@ -606,6 +633,7 @@ function service!(win::WindowState)
         tab.kind === :mpi || continue
         update_job_state!(tab.state)
         service_combined!(tab.state)
+        service_groups!(tab.state)
     end
     return nothing
 end
@@ -1179,13 +1207,13 @@ end
 
 # The rank whose pane fills the grid, or `nothing` while every rank has a pane or the combined pane is shown: the
 # zoomed rank, if there is one and the mode is separate.
-shown_rank(mpi::MpiTab) = mpi.mode === :combined ? nothing : mpi.zoomed
+shown_rank(mpi::MpiTab) = mpi.mode !== :separate ? nothing : mpi.zoomed
 
 # Whether the rank pane `view` is hidden: in the combined mode every rank pane is, since the combined pane is shown
 # instead, and otherwise the panes of the ranks other than the zoomed one are.
-zoom_hides(mpi::MpiTab, view::TabView) = mpi.mode === :combined || (shown_rank(mpi) !== nothing && view.rank != shown_rank(mpi))
+zoom_hides(mpi::MpiTab, view::TabView) = mpi.mode !== :separate || (shown_rank(mpi) !== nothing && view.rank != shown_rank(mpi))
 
-const MODES = (:separate, :combined)
+const MODES = (:separate, :combined, :groups)
 
 # Set the display mode of an MPI tab: `:separate` shows a pane for each rank, and `:combined` shows the combined
 # pane and sends input to every rank. The selection, the zoom and every pane's output are kept. Throws for any
@@ -1227,6 +1255,8 @@ combined_title(mpi::MpiTab) = "Combined output, primary rank $(mpi.primary)"
 function update_combined!(mpi::MpiTab)
     combined = mpi.mode === :combined
     combined == mpi.props["combined"] || (mpi.props["combined"] = combined)
+    groups = mpi.mode === :groups
+    groups == mpi.props["groupMode"] || (mpi.props["groupMode"] = groups)
     title = combined ? combined_title(mpi) : ""
     title == mpi.props["combinedTitle"] || (mpi.props["combinedTitle"] = title)
     view = mpi.combined
@@ -1251,6 +1281,69 @@ function primary_view(mpi::MpiTab)
     view = get(mpi.views, mpi.primary + 1, nothing)
     (view !== nothing && view.rank == mpi.primary) || error("the primary rank $(mpi.primary) has no pane in this MPI tab")
     return view
+end
+
+# The pane of rank `rank` of `mpi`. Throws if the tab has no such pane.
+function rank_view(mpi::MpiTab, rank::Integer)
+    view = get(mpi.views, rank + 1, nothing)
+    (view !== nothing && view.rank == rank) || error("rank $rank has no pane in this MPI tab")
+    return view
+end
+
+# Add a rank group to `mpi`, from the text of the Add group pane dialog. The group takes the ranks that the text
+# matches, and the tab then shows the groups. Returns "" when the group was added, else the message for the user, and
+# the groups are unchanged.
+function add_rank_group!(win::WindowState, id::Int, text::AbstractString)
+    mpi = mpi_state(win, id, "a rank group")
+    ranks = try
+        parse_rank_spec(text, mpi.nranks)
+    catch err
+        err isa ArgumentError || rethrow()
+        return err.msg
+    end
+    title = "Group $(length(mpi.groups) + 1): ranks " * join(ranks, ", ")
+    group = RankGroup(title, ranks, row_model(), nothing)
+    push!(mpi.groups, group)
+    push!(mpi.group_list, group)
+    set_mode!(win, mpi, :groups)
+    return ""
+end
+
+# Make the view of each rank group of `mpi` match the panes of its ranks. A group's view is made from the complete logs
+# of its ranks, once the tab has panes. It is dropped, with its rows, when a rank's log is no longer the one that the
+# view reads, which happens after a restart.
+function update_groups!(mpi::MpiTab)
+    isempty(mpi.views) && return nothing
+    for group in mpi.groups
+        members = [rank_view(mpi, r) for r in group.ranks]
+        view = group.view
+        if view !== nothing && any(view.logs[i] !== members[i].session.log for i in eachindex(members))
+            n = length(QML.get_julia_data(group.rows).values[])
+            n > 0 && QML.remove_rows!(group.rows, 1, n)
+            group.view = nothing
+        end
+        group.view === nothing || continue
+        rows = QML.get_julia_data(group.rows).values[]
+        group.view = CombinedPanes.CombinedView(group.ranks, [m.session.log for m in members], group.ranks[1],
+            members[1].session.pane; rows,
+            remove_rows = (rows, from, count) -> QML.remove_rows!(group.rows, from, count),
+            push_row = (rows, row) -> push!(group.rows, row))
+    end
+    return nothing
+end
+
+# One pass of the rank groups of `mpi`, in the groups mode: the views follow the panes of their ranks, and read the new
+# log entries and publish their rows.
+function service_groups!(mpi::MpiTab)
+    mpi.mode === :groups || return nothing
+    update_groups!(mpi)
+    for group in mpi.groups
+        view = group.view
+        view === nothing && continue
+        CombinedPanes.feed_logs!(view, COMBINED_ENTRIES_PER_TICK)
+        CombinedPanes.publish!(view)
+    end
+    return nothing
 end
 
 # One pass of the combined output of `mpi`: read the new log entries into the stream and update the rows.

@@ -157,3 +157,21 @@ end
     end
     @test mt_fake_processes_gone()
 end
+
+@testset "Rank group preview: the ranks a specification matches, or the error for it" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, 5; launch_options = MT_OPTIONS)
+        try
+            md_start!(win)
+            tab = only(t for t in win.tabs.tabs if t.kind === :mpi)
+            @test MT_GUI.rank_spec_preview(win, tab.id, "0,2,3-4") == "matches:0, 2, 3, 4"
+            @test MT_GUI.rank_spec_preview(win, tab.id, ">2") == "matches:3, 4"
+            @test MT_GUI.rank_spec_preview(win, tab.id, "7") == "error:7 in \"7\" is not a rank of this MPI tab: " *
+                "ranks are 0 to 4"
+            @test startswith(MT_GUI.rank_spec_preview(win, tab.id, ""), "error:enter ranks")
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+    @test mt_fake_processes_gone()
+end

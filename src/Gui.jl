@@ -22,7 +22,7 @@ import ..Settings
 import ..RankEntry
 import ..CombinedPanes
 import ..MpiLauncher
-import ..RankSpec: split_command, shell_join
+import ..RankSpec: split_command, shell_join, parse_rank_spec
 using ..ReplSession: describe_exit, has_ended, is_started
 using ..MPIEnsemble: check_tall_rows, check_rank_count, check_startup_count, check_startup_command
 using ..VTParse: application_cursor, bracketed_paste
@@ -525,6 +525,8 @@ function register_functions!(win::WindowState)
             :select => (String(select), Bool(select_local)),
             :zoom => (String(zoom), Bool(zoom_local)),
             :reset => (String(reset), Bool(reset_local)))), win, "unexpected error"))
+    QML.qmlfunction("rankSpecPreview", (id, text) -> guarded(
+        () -> rank_spec_preview(win, Int(id), String(text)), win, "error:unexpected error"))
     QML.qmlfunction("openAppearance", () -> guarded(() -> appearance_dialog_open!(win), win, "unexpected error"))
     QML.qmlfunction("applyAppearance", (maximise, maximise_local, width, height, size_local) ->
         guarded(() -> appearance_dialog_apply!(win, Bool(maximise), Bool(maximise_local), String(width),
@@ -1330,6 +1332,20 @@ function set_primary_tab!(win::WindowState, id::Int, text::AbstractString)
     end
     set_primary!(win, mpi, rank)
     return ""
+end
+
+# The text that the Rank group dialog shows for the specification `text` of the MPI tab `id`: "matches:" and the
+# ranks it matches, or "error:" and the message for the user when it does not parse. Throws if tab `id` is not an MPI
+# tab.
+function rank_spec_preview(win::WindowState, id::Int, text::AbstractString)
+    mpi = mpi_state(win, id, "a rank group")
+    try
+        ranks = parse_rank_spec(text, mpi.nranks)
+        return "matches:" * join(ranks, ", ")
+    catch err
+        err isa ArgumentError || rethrow()
+        return "error:" * err.msg
+    end
 end
 
 function mpi_state(win::WindowState, id::Int, what::AbstractString)

@@ -6,7 +6,7 @@ has no GUI dependency so that it can be tested headless.
 """
 module RankSpec
 
-export parse_launch_arguments, split_command, shell_join
+export parse_launch_arguments, split_command, shell_join, parse_rank_spec
 
 """
     parse_launch_arguments(args) -> (count, command)
@@ -57,5 +57,46 @@ The command as text that `split_command` reads back as the same arguments. Argum
 An empty `command` gives an empty string.
 """
 shell_join(command::AbstractVector{<:AbstractString}) = join(Base.shell_escape.(command), " ")
+
+"""
+    parse_rank_spec(text, nranks) -> Vector{Int}
+
+Parse a rank group specification for an MPI tab with `nranks` ranks, and return its ranks in increasing order. The
+specification is a comma-separated list of items, and spaces around the items are ignored. An item is a rank, such
+as `2`; a range `a-b`, which includes both ends, such as `3-7`; or `>k`, which is every rank above `k`, such as `>0`.
+A rank may be given more than once. Throws `ArgumentError`, with a message for the user, if an item is not one of
+these forms, a rank is not one of the tab's ranks `0` to `nranks - 1`, a range runs backwards, or no rank is matched.
+"""
+function parse_rank_spec(text::AbstractString, nranks::Integer)
+    s = strip(text)
+    isempty(s) && throw(ArgumentError("enter ranks, for example 0,2, 3-5 or >0"))
+    ranks = Set{Int}()
+    for token in split(s, ',')
+        item = strip(token)
+        isempty(item) && throw(ArgumentError("\"$s\" has an empty item; separate the items with commas"))
+        if startswith(item, '>')
+            above = rank_spec_number(item[2:end], s, nranks)
+            union!(ranks, (above + 1):(nranks - 1))
+        elseif (m = match(r"^(\S+?)\s*-\s*(\S+)$", item)) !== nothing
+            first_rank = rank_spec_number(m[1], s, nranks)
+            last_rank = rank_spec_number(m[2], s, nranks)
+            first_rank <= last_rank || throw(ArgumentError("the range $item in \"$s\" runs backwards"))
+            union!(ranks, first_rank:last_rank)
+        else
+            push!(ranks, rank_spec_number(item, s, nranks))
+        end
+    end
+    isempty(ranks) && throw(ArgumentError("no rank matches \"$s\""))
+    return sort!(collect(ranks))
+end
+
+# A rank number of the specification `spec`: a whole number that is one of the ranks `0` to `nranks - 1`.
+function rank_spec_number(text::AbstractString, spec::AbstractString, nranks::Integer)
+    rank = tryparse(Int, strip(text))
+    rank === nothing && throw(ArgumentError("\"$(strip(text))\" in \"$spec\" is not a whole number"))
+    0 <= rank < nranks || throw(ArgumentError("$rank in \"$spec\" is not a rank of this MPI tab: ranks are 0 to " *
+        "$(nranks - 1)"))
+    return rank
+end
 
 end # module RankSpec

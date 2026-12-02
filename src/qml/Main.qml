@@ -44,6 +44,11 @@ Controls.ApplicationWindow {
         id: settingsDialog
     }
 
+    // Asks for a rank group of the selected MPI tab, from the Mode menu (see RankGroupDialog.qml).
+    RankGroupDialog {
+        id: rankGroupDialog
+    }
+
     // Asks for the primary rank of the selected MPI tab, from the Mode menu (see PrimaryRankDialog.qml).
     PrimaryRankDialog {
         id: primaryRankDialog
@@ -183,6 +188,11 @@ Controls.ApplicationWindow {
                 text: "Primary rank (" + windowProps.primaryRank + ")..."
                 enabled: windowProps.modeEnabled
                 onTriggered: primaryRankDialog.open()
+            }
+            MenuEntry {
+                text: "Rank group..."
+                enabled: windowProps.modeEnabled
+                onTriggered: rankGroupDialog.open()
             }
         }
         PlaceholderMenu { menuTitle: "Rearrange" }

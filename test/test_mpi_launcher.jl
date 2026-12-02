@@ -483,8 +483,12 @@ end
     @test rank_load_path("@:@stdlib:/my/env", shim) == "@:@stdlib:/my/env"
     @test rank_load_path("@:@stdlib:/my/env", []) == "@:@stdlib:/my/env"
     @test rank_load_path("/depot/environments/apps/MPIEnsemble", shim) === nothing
-    # Only the path as the shim writes it, after normpath, is removed: a trailing slash makes another path.
-    @test rank_load_path("/depot/environments/apps/MPIEnsemble/", shim) == "/depot/environments/apps/MPIEnsemble/"
+    # A trailing separator, or a redundant component, does not make another path.
+    @test rank_load_path("/depot/environments/apps/MPIEnsemble/", shim) === nothing
+    @test rank_load_path("/home/user/checkout/", shim) === nothing
+    @test rank_load_path("/home/user/./checkout/:@:/my/env/", shim) == "@:/my/env/"
+    @test rank_load_path("/home/user/checkout2/", shim) == "/home/user/checkout2/"
+    @test rank_load_path("/", ["/"]) === nothing
     @test rank_load_path("/home/user/checkout:/depot/environments/apps/MPIEnsemble", shim) === nothing
     @test rank_load_path("/my/env:/depot/environments/apps/MPIEnsemble", shim) == "/my/env"
     @test rank_load_path("/depot/environments/apps/MPIEnsemble:@:/my/env", shim) == "@:/my/env"
@@ -498,6 +502,8 @@ end
         ("@:@stdlib:/my/env", "'@:@stdlib:/my/env'"),
         (app_dir, "'unset'"),
         (app_dir * ":/my/env", "'/my/env'"),
+        (app_dir * "/", "'unset'"),
+        (pkgdir(MPIEnsemble) * "/", "'unset'"),
     )
     with_runtime() do
         for (value, expected) in cases
@@ -510,6 +516,386 @@ end
                 end
             end
         end
+    end
+end
+
+# `pkg> app develop` writes the package directory, with a trailing slash, as the whole JULIA_LOAD_PATH. A rank that
+# inherited it would have no project in its LOAD_PATH, so `julia --project` could not load the project's package.
+@testset "a rank under the app shim's JULIA_LOAD_PATH loads the package of the directory's project" begin
+    with_runtime() do
+        mktempdir() do root
+            mkpath(joinpath(root, "src"))
+            write(joinpath(root, "Project.toml"),
+                "name = \"RankDummy\"\nuuid = \"5d5b0d6e-0b59-4a5e-9b42-0a1f3a6c0d12\"\nversion = \"0.1.0\"\n")
+            write(joinpath(root, "src", "RankDummy.jl"), "module RankDummy\nanswer() = 42\nend\n")
+            julia = joinpath(Sys.BINDIR, Base.julia_exename())
+            code = "using RankDummy; println(\"ANSWER \", RankDummy.answer())"
+            cd(root) do
+                withenv("JULIA_LOAD_PATH" => pkgdir(MPIEnsemble) * "/", "JULIA_PROJECT" => nothing) do
+                    job = launch(1, 24, 120; launcher = FAKE_LAUNCHER, timeout = REPL_TIMEOUT,
+                        command = [julia, "--startup-file=no", "--project", "-e", code])
+                    try
+                        @test occursin("ANSWER 42", read_until(only(job.ranks), "ANSWER 42"; timeout = 120))
+                    finally
+                        shutdown!(job)
+                    end
+                end
+            end
+        end
+    end
+end
+
+# rank_project and the JULIA_PROJECT of the ranks. The rule is tested with explicit arguments over temporary
+# directory trees; the tests that start a process check it through the launch of a rank.
+@testset "rank_project chooses the project as the settings do" begin
+    rank_project = MPIEnsemble.MpiLauncher.rank_project
+    mktempdir() do root
+        proj = joinpath(root, "proj")
+        nested = joinpath(proj, "sub", "deeper")
+        mkpath(nested)
+        projfile = joinpath(proj, "Project.toml")
+        write(projfile, "name = \"Analysis\"\n")
+        other = joinpath(root, "other")
+        mkpath(other)
+        otherfile = joinpath(other, "Project.toml")
+        write(otherfile, "name = \"Other\"\n")
+        outside = joinpath(root, "outside")
+        mkpath(outside)
+        # The temporary directory is not inside a project, so that "no project" is a real case here.
+        @test Base.current_project(outside) === nothing
+
+        # Without a flag or JULIA_PROJECT, the project found from the directory, and upwards from it.
+        @test rank_project(nothing, nothing, proj) == projfile
+        @test rank_project(nothing, nothing, nested) == projfile
+        @test rank_project(nothing, nothing, outside) === nothing
+
+        # The --project argument, as a directory, a relative directory or a file, overrides the directory.
+        @test rank_project(other, nothing, nested) == otherfile
+        @test rank_project(joinpath("..", "other"), nothing, outside) == otherfile
+        @test rank_project(projfile, nothing, outside) == projfile
+
+        # --project alone, or @., means the project found from the directory.
+        @test rank_project("@.", nothing, nested) == projfile
+
+        # JULIA_PROJECT is used when there is no flag, and the flag takes precedence over it.
+        @test rank_project(nothing, other, nested) == otherfile
+        @test rank_project(proj, other, outside) == projfile
+        @test rank_project(nothing, "@.", nested) == projfile
+
+        # Empty values are not given.
+        @test rank_project("", "", nested) == projfile
+        @test rank_project("", "", outside) === nothing
+
+        # A named environment is passed through, since Julia expands it in each rank.
+        @test rank_project("@v1.10", nothing, outside) == "@v1.10"
+        @test rank_project(nothing, "@stdlib", outside) == "@stdlib"
+
+        # A directory with JuliaProject.toml is a project too, and it is preferred to Project.toml there.
+        julia_proj = joinpath(root, "julia_proj")
+        mkpath(julia_proj)
+        julia_project_file = joinpath(julia_proj, "JuliaProject.toml")
+        write(julia_project_file, "name = \"JuliaProj\"\n")
+        @test rank_project(julia_proj, nothing, outside) == julia_project_file
+
+        # A project given explicitly that cannot be used is an error, and nothing else is chosen instead.
+        missing_dir = joinpath(root, "missing")
+        @test_throws "names $missing_dir, which does not exist" rank_project(missing_dir, nothing, proj)
+        @test_throws "names $outside, which has no Project.toml" rank_project(outside, nothing, proj)
+        @test_throws "JULIA_PROJECT names $missing_dir, which does not exist" rank_project(nothing, missing_dir, proj)
+        @test_throws "--project is @., and no project was found" rank_project("@.", nothing, outside)
+        @test_throws ArgumentError rank_project(missing_dir, nothing, proj)
+
+        # A chosen Project.toml that is not TOML is an error, whichever rule chose it.
+        bad = joinpath(root, "bad")
+        mkpath(bad)
+        write(joinpath(bad, "Project.toml"), "name = \n")
+        @test_throws "is not valid TOML" rank_project(bad, nothing, outside)
+        bad_nested = joinpath(bad, "run")
+        mkpath(bad_nested)
+        @test_throws "is not valid TOML" rank_project(nothing, nothing, bad_nested)
+    end
+end
+
+@testset "project_mpiexec reads the MPIPreferences of the ranks' environment" begin
+    project_mpiexec = MPIEnsemble.MpiLauncher.project_mpiexec
+    own = MPIPreferences.binary
+    # "@" alone as the load path leaves out the default environments, which belong to the machine running the tests.
+    mktempdir() do root
+        function project(name, preferences; file = "LocalPreferences.toml", project_toml = "name = \"P\"\n")
+            dir = joinpath(root, name)
+            mkpath(dir)
+            write(joinpath(dir, "Project.toml"), project_toml)
+            preferences === nothing || write(joinpath(dir, file), preferences)
+            return dir
+        end
+        pfile(dir) = joinpath(dir, "Project.toml")
+
+        system = project("system", "[MPIPreferences]\nbinary = \"system\"\nmpiexec = \"/opt/mpi/bin/mpiexec\"\n")
+        @test project_mpiexec(pfile(system), "@", system) == Cmd(["/opt/mpi/bin/mpiexec"])
+        # The ranks' own load path, a project that is a directory, and the project found by "@." all work.
+        @test project_mpiexec(system, "@", root) == Cmd(["/opt/mpi/bin/mpiexec"])
+        @test project_mpiexec(nothing, "@.", system) == Cmd(["/opt/mpi/bin/mpiexec"])
+
+        # A list of words, as use_system_binary writes a Cmd.
+        words = project("words", "[MPIPreferences]\nbinary = \"system\"\nmpiexec = [\"srun\", \"--mpi=pmix\"]\n")
+        @test project_mpiexec(pfile(words), "@", words) == Cmd(["srun", "--mpi=pmix"])
+
+        # No table, no preferences file, and no project: the caller keeps its own launcher.
+        other = project("other", "[SomethingElse]\nkey = 1\n")
+        bare = project("bare", nothing)
+        @test project_mpiexec(pfile(other), "@", other) === nothing
+        @test project_mpiexec(pfile(bare), "@", bare) === nothing
+        @test project_mpiexec(nothing, "@stdlib", bare) === nothing
+        @test project_mpiexec(nothing, "@.", mkpath(joinpath(root, "outside"))) === nothing
+
+        # A preference in a project above the current directory.
+        nested = mkpath(joinpath(system, "run", "deeper"))
+        chosen = MPIEnsemble.MpiLauncher.rank_project(nothing, nothing, nested)
+        @test chosen == pfile(system)
+        @test project_mpiexec(chosen, "@", nested) == Cmd(["/opt/mpi/bin/mpiexec"])
+        @test project_mpiexec(nothing, "@.", nested) == Cmd(["/opt/mpi/bin/mpiexec"])
+
+        # JuliaLocalPreferences.toml is read instead of LocalPreferences.toml when both exist, and Project.toml's
+        # [preferences] is below them.
+        both = project("both", "[MPIPreferences]\nbinary = \"system\"\nmpiexec = \"local\"\n")
+        write(joinpath(both, "JuliaLocalPreferences.toml"), "[MPIPreferences]\nbinary = \"system\"\nmpiexec = \"julia-local\"\n")
+        @test project_mpiexec(pfile(both), "@", both) == Cmd(["julia-local"])
+        embedded = project("embedded", nothing; project_toml = "name = \"P\"\n[preferences.MPIPreferences]\n" *
+            "binary = \"system\"\nmpiexec = \"embedded\"\n")
+        @test project_mpiexec(pfile(embedded), "@", embedded) == Cmd(["embedded"])
+        write(joinpath(embedded, "LocalPreferences.toml"), "[MPIPreferences]\nmpiexec = \"overridden\"\n")
+        @test project_mpiexec(pfile(embedded), "@", embedded) == Cmd(["overridden"])
+
+        # Other environments of the load path are below the project, in the order of the load path.
+        low = project("low", "[MPIPreferences]\nbinary = \"system\"\nmpiexec = \"low\"\n")
+        sep = MPIEnsemble.MpiLauncher.LOAD_PATH_SEPARATOR
+        @test project_mpiexec(pfile(bare), join(["@", low], sep), bare) == Cmd(["low"])
+        @test project_mpiexec(pfile(system), join(["@", low], sep), bare) == Cmd(["/opt/mpi/bin/mpiexec"])
+        @test project_mpiexec(nothing, join([low, system], sep), root) == Cmd(["low"])
+        # A project that is not in the load path is not consulted.
+        @test project_mpiexec(pfile(system), low, root) == Cmd(["low"])
+        @test project_mpiexec(pfile(system), "@stdlib", root) === nothing
+        # __clear__ removes what the lower environments set.
+        clearing = project("clearing", "[MPIPreferences]\n__clear__ = [\"mpiexec\"]\n")
+        @test_throws "mpiexec preference is not set" project_mpiexec(pfile(clearing), join(["@", low], sep), root)
+
+        # JLL binaries use the mpiexec of the JLL, which is only available for the binary of this process.
+        if own in MPIEnsemble.MpiLauncher.JLL_BINARIES
+            mine = project("mine", "[MPIPreferences]\n_format = \"1.0\"\nbinary = \"$own\"\n")
+            if jll_artefact_installed(own, MPI_TAGS[own])
+                @test project_mpiexec(pfile(mine), "@", mine) == MPIEnsemble.MpiLauncher.mpiexec_command(own)
+            end
+            # No binary in a table that has other keys is the default binary of MPIPreferences.
+            default = project("default", "[MPIPreferences]\n_format = \"1.0\"\n")
+            if own == "MPICH_jll" && jll_artefact_installed(own, MPI_TAGS[own])
+                @test project_mpiexec(pfile(default), "@", default) == MPIEnsemble.MpiLauncher.mpiexec_command(own)
+            end
+        end
+        foreign_name = first(filter(!=(own), MPIEnsemble.MpiLauncher.JLL_BINARIES))
+        foreign = project("foreign", "[MPIPreferences]\nbinary = \"$foreign_name\"\n")
+        @test_throws "$(joinpath(foreign, "LocalPreferences.toml")): MPIPreferences binary is \"$foreign_name\"" project_mpiexec(
+            pfile(foreign), "@", foreign)
+        @test_throws "provides its mpiexec only when" project_mpiexec(pfile(foreign), "@", foreign)
+
+        # Unusable settings are errors that name the file.
+        unknown = project("unknown", "[MPIPreferences]\nbinary = \"MicrosoftMPI_jll\"\n")
+        @test_throws ArgumentError project_mpiexec(pfile(unknown), "@", unknown)
+        @test_throws "$(joinpath(unknown, "LocalPreferences.toml")): MPIPreferences binary is \"MicrosoftMPI_jll\", which is neither" project_mpiexec(
+            pfile(unknown), "@", unknown)
+        invalid = project("invalid", "[MPIPreferences\nbinary = \n")
+        @test_throws "$(joinpath(invalid, "LocalPreferences.toml")) is not valid TOML" project_mpiexec(pfile(invalid), "@", invalid)
+        badtype = project("badtype", "[MPIPreferences]\nbinary = 3\n")
+        @test_throws "MPIPreferences binary must be a string, not a Int64" project_mpiexec(pfile(badtype), "@", badtype)
+        badexec = project("badexec", "[MPIPreferences]\nbinary = \"system\"\nmpiexec = 3\n")
+        @test_throws "mpiexec must be a string or a list of strings" project_mpiexec(pfile(badexec), "@", badexec)
+        noexec = project("noexec", "[MPIPreferences]\nbinary = \"system\"\n")
+        @test_throws "binary is \"system\", and the mpiexec preference is not set" project_mpiexec(pfile(noexec), "@", noexec)
+        badtable = project("badtable", "MPIPreferences = 1\n")
+        @test_throws "MPIPreferences must be a table" project_mpiexec(pfile(badtable), "@", badtable)
+        badformat = project("badformat", "[MPIPreferences]\n_format = \"2.0\"\nbinary = \"system\"\nmpiexec = \"x\"\n")
+        @test_throws "_format is \"2.0\"" project_mpiexec(pfile(badformat), "@", badformat)
+        badclear = project("badclear", "[MPIPreferences]\n__clear__ = 3\n")
+        @test_throws "__clear__ in MPIPreferences must be a list of strings" project_mpiexec(pfile(badclear), "@", badclear)
+    end
+end
+
+@testset "load_path_entries splits a JULIA_LOAD_PATH as Julia does" begin
+    load_path_entries = MPIEnsemble.MpiLauncher.load_path_entries
+    sep = MPIEnsemble.MpiLauncher.LOAD_PATH_SEPARATOR
+    @test load_path_entries(nothing) == ["@", "@v#.#", "@stdlib"]
+    @test load_path_entries("") == String[]
+    @test load_path_entries("/a$(sep)$(sep)/b") == ["/a", "@", "@v#.#", "@stdlib", "/b"]
+end
+
+@testset "launcher_environment sets JULIA_PROJECT only for a chosen project" begin
+    launcher_environment = MPIEnsemble.MpiLauncher.launcher_environment
+    withenv("JULIA_PROJECT" => "/inherited/project") do
+        @test !haskey(launcher_environment(nothing, nothing, nothing), "JULIA_PROJECT")
+        @test launcher_environment(nothing, nothing, "/chosen/Project.toml")["JULIA_PROJECT"] == "/chosen/Project.toml"
+        launcher_env = ["JULIA_PROJECT=/launcher/project", "KEEP=1"]
+        env = launcher_environment(launcher_env, nothing, nothing)
+        @test !haskey(env, "JULIA_PROJECT")
+        @test env["KEEP"] == "1"
+        @test launcher_environment(launcher_env, nothing, "/chosen/Project.toml")["JULIA_PROJECT"] ==
+            "/chosen/Project.toml"
+    end
+end
+
+# The first DATA frame of a rank whose wrapper runs in the fake wrapper's project mode: its JULIA_PROJECT.
+function project_report(conn::RankConnection)
+    frame = take_frame!(conn)
+    frame.type == T_DATA || error("rank $(conn.rank) sent a frame other than DATA")
+    return String(frame.payload)
+end
+
+@testset "MpiLauncher gives the ranks the project of the current directory and of the flag" begin
+    expected = MPIEnsemble.MpiLauncher.rank_project(MPIEnsemble.MpiLauncher.project_flag(),
+        get(ENV, "JULIA_PROJECT", nothing), pwd())
+    expected_report = "JULIA_PROJECT " * (expected === nothing ? "'unset'" : "'$expected'") * "\r\n"
+    with_runtime() do
+        withenv("FAKE_WRAPPER_MODE" => "project") do
+            job = launch(2, 24, 80; launcher = FAKE_LAUNCHER, timeout = 30, wrapper = FAKE_WRAPPER)
+            try
+                for conn in job.ranks
+                    @test project_report(conn) == expected_report
+                end
+            finally
+                shutdown!(job)
+            end
+        end
+    end
+end
+
+# A launcher for the ranks' project: its LocalPreferences.toml names a copy of the fake mpiexec that leaves a marker.
+@testset "launch uses the mpiexec of the ranks' project" begin
+    mktempdir() do root
+        proj = joinpath(root, "proj")
+        mkpath(proj)
+        write(joinpath(proj, "Project.toml"), "name = \"Analysis\"\n")
+        marker = joinpath(root, "marker")
+        recorder = joinpath(root, "recording_mpiexec.sh")
+        write(recorder, "#!/bin/sh\nprintf '%s ' \"\$@\" > $(repr(marker))\nexec sh " *
+            "$(repr(joinpath(@__DIR__, "mpi", "fake_mpiexec.sh"))) \"\$@\"\n")
+        write(joinpath(proj, "LocalPreferences.toml"),
+            "[MPIPreferences]\nbinary = \"system\"\nmpiexec = [\"sh\", $(repr(recorder))]\n")
+        script = """
+            push!(LOAD_PATH, $(repr(pkgdir(MPIEnsemble))))
+            using MPIEnsemble.MpiLauncher
+            try
+                job = launch(1, 24, 80; timeout = 60, wrapper = $(repr(FAKE_WRAPPER)))
+                shutdown!(job)
+                print("LAUNCHED")
+            catch err
+                print("ERROR ", sprint(showerror, err))
+            end
+            """
+        run_launch(dir) = with_runtime() do
+            withenv("JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => nothing, "FAKE_WRAPPER_MODE" => "echo") do
+                read(Cmd(`$(Base.julia_cmd()) --startup-file=no -e $script`; dir), String)
+            end
+        end
+        @test endswith(run_launch(proj), "LAUNCHED")
+        @test startswith(read(marker, String), "-n 1 ")
+
+        # An explicit launcher overrides the project's setting.
+        rm(marker)
+        with_runtime() do
+            withenv("FAKE_WRAPPER_MODE" => "echo") do
+                cd(proj) do
+                    job = launch(1, 24, 80; launcher = FAKE_LAUNCHER, timeout = 30, wrapper = FAKE_WRAPPER)
+                    shutdown!(job)
+                end
+            end
+        end
+        @test !isfile(marker)
+
+        # An unusable setting is an error before anything starts.
+        write(joinpath(proj, "LocalPreferences.toml"), "[MPIPreferences]\nbinary = \"NoSuchMPI\"\n")
+        out = run_launch(proj)
+        @test occursin("ERROR ArgumentError: $(joinpath(proj, "LocalPreferences.toml")): MPIPreferences binary is", out)
+        @test !isfile(marker)
+    end
+end
+
+# A julia process started in `dir` with `flags`, and with JULIA_PROJECT set to `env_project` (or unset). It loads
+# MPIEnsemble from the checkout, which is on its LOAD_PATH, so that the flags alone choose the project. It prints the
+# active project of the process and then the JULIA_PROJECT of a rank, or the error that launch throws.
+const RANK_CHECK_SCRIPT = """
+push!(LOAD_PATH, $(repr(pkgdir(MPIEnsemble))))
+using MPIEnsemble.MpiLauncher
+println("ACTIVE ", repr(Base.active_project()))
+try
+    job = launch(1, 24, 80; launcher = Cmd(["sh", $(repr(joinpath(@__DIR__, "mpi", "fake_mpiexec.sh")))]),
+        timeout = 60, wrapper = $(repr(FAKE_WRAPPER)))
+    try
+        print("RANK ", String(take_frame!(only(job.ranks)).payload))
+    finally
+        shutdown!(job)
+    end
+catch err
+    print("ERROR ", sprint(showerror, err))
+end
+"""
+
+function rank_check(dir::AbstractString, flags::Vector{String}; env_project = nothing)
+    script = RANK_CHECK_SCRIPT
+    env = Pair{String, Any}["JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => env_project,
+        "FAKE_WRAPPER_MODE" => "project"]
+    return with_runtime() do
+        withenv(env...) do
+            cmd = Cmd(`$(Base.julia_cmd()) $flags --startup-file=no -e $script`; dir)
+            read(cmd, String)
+        end
+    end
+end
+
+@testset "a rank started from a directory uses the project of that directory" begin
+    mktempdir() do root
+        proj = joinpath(root, "proj")
+        nested = joinpath(proj, "sub")
+        mkpath(nested)
+        projfile = joinpath(proj, "Project.toml")
+        write(projfile, "name = \"Analysis\"\n")
+        other = joinpath(root, "other")
+        mkpath(other)
+        otherfile = joinpath(other, "Project.toml")
+        write(otherfile, "name = \"Other\"\n")
+        outside = joinpath(root, "outside")
+        mkpath(outside)
+
+        # No project in the directory or above it: the ranks get no JULIA_PROJECT, so Julia's default applies. That
+        # default is not a project of this process's own choosing, so the active project is not checked here.
+        out = rank_check(outside, String[])
+        @test endswith(out, "RANK JULIA_PROJECT 'unset'\r\n")
+
+        # A project in the directory, and one in a parent of it.
+        out = rank_check(proj, String[])
+        @test endswith(out, "RANK JULIA_PROJECT '$projfile'\r\n")
+        out = rank_check(nested, String[])
+        @test endswith(out, "RANK JULIA_PROJECT '$projfile'\r\n")
+
+        # --project=DIR overrides the directory, and the ranks get the same project as the process.
+        out = rank_check(nested, ["--project=$other"])
+        @test occursin("ACTIVE \"$otherfile\"\n", out)
+        @test endswith(out, "RANK JULIA_PROJECT '$otherfile'\r\n")
+
+        # A bare --project means the project of the directory.
+        out = rank_check(nested, ["--project"])
+        @test occursin("ACTIVE \"$projfile\"\n", out)
+        @test endswith(out, "RANK JULIA_PROJECT '$projfile'\r\n")
+
+        # JULIA_PROJECT is used when there is no flag, and the flag takes precedence over it.
+        out = rank_check(outside, String[]; env_project = other)
+        @test endswith(out, "RANK JULIA_PROJECT '$otherfile'\r\n")
+        out = rank_check(nested, ["--project=$other"]; env_project = proj)
+        @test endswith(out, "RANK JULIA_PROJECT '$otherfile'\r\n")
+
+        # An explicit setting that cannot be used stops the launch before anything starts.
+        missing_dir = joinpath(root, "missing")
+        out = rank_check(nested, String[]; env_project = missing_dir)
+        @test occursin("ERROR ArgumentError", out)
+        @test occursin("does not exist", out)
+        @test !occursin("RANK ", out)
     end
 end
 

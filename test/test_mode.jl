@@ -31,7 +31,7 @@ end
     @test mt_fake_processes_gone()
 end
 
-@testset "Mode: the combined mode shows the primary rank's pane alone and sends input to every rank" begin
+@testset "Mode: the combined mode hides the rank panes and sends input to every rank" begin
     mt_with() do
         win = MT_GUI.WindowState("", nothing, 5; launch_options = MT_OPTIONS)
         try
@@ -53,9 +53,12 @@ end
             @test win.props["mode"] == "combined"
             @test mpi.selected == Set([4])
             @test mpi.zoomed == 3
-            @test [v.session.visible for v in mpi.views] == [false, false, true, false, false]
-            @test [v.props["zoomHidden"] for v in mpi.views] == [true, true, false, true, true]
-            @test mpi.props["single"] == true
+            @test [v.session.visible for v in mpi.views] == fill(false, 5)
+            @test [v.props["zoomHidden"] for v in mpi.views] == fill(true, 5)
+            @test mpi.props["single"] == false
+            @test mpi.props["combined"] == true
+            @test mpi.props["combinedTitle"] == "Combined output, primary rank 2"
+            @test startswith(mpi.props["routing"], "Combined output, primary rank 2")
             @test [v.rank for v in MT_GUI.route_targets(mpi)] == 0:4
             @test [v.props["dimmed"] for v in mpi.views] == fill(false, 5)
             @test occursin("every pane", mpi.props["routing"])
@@ -65,7 +68,9 @@ end
 
             # Output of the hidden ranks is kept, and the primary rank can be changed while combined.
             @test MT_GUI.set_primary_tab!(win, tab.id, " 0 ") == ""
-            @test [v.session.visible for v in mpi.views] == [true, false, false, false, false]
+            @test [v.session.visible for v in mpi.views] == fill(false, 5)
+            @test mpi.props["combinedTitle"] == "Combined output, primary rank 0"
+            @test startswith(mpi.props["routing"], "Combined output, primary rank 0")
             @test mt_all_show(mpi.views, "combined-key")
 
             # Back to separate panes: the earlier zoom and selection apply again.
@@ -134,7 +139,7 @@ end
             @test win.props["mode"] == "combined"
             @test win.props["primaryRank"] == 3
             @test win.props["primaryCount"] == 4
-            @test [v.session.visible for v in mpi.views] == [false, false, false, true]
+            @test [v.session.visible for v in mpi.views] == fill(false, 4)
 
             # Each MPI tab keeps its own state.
             MT_GUI.open_mpi_tab!(win, 2)

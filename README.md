@@ -181,14 +181,33 @@ job is killed, and it receives input again after the job is restarted.
 
 The Mode menu applies to the selected tab, and is disabled when that is a serial REPL tab or no tab is open. Each MPI
 tab has its own mode, which is either "Separate panes", the default, with one pane for each rank as described above,
-or "Combined output". The checked item shows the mode of the selected tab. In Combined output, only the pane of the
-primary rank is shown, filling the grid, and typed input and pastes go to every rank, whatever the selection and the
-zoom are; the bar says so. The other ranks' panes are hidden, not closed: they keep receiving and keeping their output,
-and it is shown again in Separate panes. The selection and the zoom are kept while the mode is Combined output, and
-apply again when it returns to Separate panes.
+or "Combined output". The checked item shows the mode of the selected tab. In Combined output, the rank panes are
+replaced by one pane, headed "Combined output, primary rank N", and typed input and pastes go to every rank, whatever
+the selection and the zoom are; the bar says so. The rank panes are hidden, not closed: they keep receiving and keeping
+their output, and they are shown again in Separate panes. The selection and the zoom are kept while the mode is
+Combined output, and apply again when it returns to Separate panes.
 The "Primary rank" item of the Mode menu opens a dialog with a rank number, 0 by default, and it shows the current
 primary rank. A number that is not a whole number, or not a rank of the tab, is refused with a message, and the
 primary rank stays as it was. Each MPI tab has its own primary rank.
+
+The combined pane merges the output of all ranks into one stream, built from the lines that the ranks have completed,
+that is, the lines in their scrollback. It shows every line of the primary rank, as the primary printed it, with no
+label. A line that a rank printed and the primary did not is shown too, and it starts with a label in square brackets
+that names the ranks that printed it, on an amber background so that it is not mistaken for program output. Lines are
+compared by their text, ignoring colours and trailing spaces, so a line that every rank printed appears once, as the
+primary's. Ranks that print the same differing line share one entry and one label, which lists the ranks as
+`[3]`, `[1,2]` or `[1-3,5]`; runs of three or more consecutive ranks are written as a range. A rank that prints such a
+line twice is listed in the first two entries for it. Entries are ordered by the time their lines were completed. The
+comparison does not depend on order across ranks: when the primary later prints a line that other ranks printed
+earlier, the labelled entries for that line are withdrawn and the primary's line takes its place, so a line that is
+only a little late in the primary does not stay marked as different. Unfinished lines are not merged, except the
+primary's own, such as its prompt, which are shown at the end of the pane with the cursor. The pane follows the end of
+the output until it is scrolled up; Shift+PageUp, Shift+PageDown, Ctrl+Home and Ctrl+End scroll it, and a key sent to
+the ranks returns it to the end. It wraps long lines to its width, and has no text selection, Select box or Zoom button.
+Switching to Combined output builds the pane from the complete scrollback of every rank, a part of each pass of the
+window at a time, so a large scrollback appears over a short time; changing the primary rank builds it again, and
+Separate panes discards it. While the pane is shown, its size, in rows and columns, is applied to every rank; the ranks
+keep that size until their own panes are shown again, which resize them to the panes' sizes.
 
 Programs in the window can ask the terminal for its cursor position, its screen size or its device
 attributes, and the window answers, so a program that waits for the reply does not stall. Those replies

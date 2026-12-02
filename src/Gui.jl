@@ -20,6 +20,7 @@ import ..ReplPane
 import ..TabSet
 import ..Settings
 import ..RankEntry
+import ..CombinedPanes
 import ..MpiLauncher
 import ..RankSpec: split_command, shell_join
 using ..ReplSession: describe_exit, has_ended, is_started
@@ -43,6 +44,12 @@ const QT_CLIPBOARD_SELECTION = 1
 # `TabSet.drain_fairly!`). Output beyond this waits for the next pass, so that the window stays
 # responsive while a large output is being read.
 const LINES_PER_TICK = 500
+
+# Log entries read into the combined output per pass of the event loop, shared between the ranks of a tab (see
+# `CombinedPanes.feed_logs!`). It exceeds `LINES_PER_TICK`, which bounds the lines that reach the logs in a pass,
+# so the combined output keeps up with the ranks and works off the backlog of a tab that has just been switched
+# to the combined mode.
+const COMBINED_ENTRIES_PER_TICK = 2000
 
 # Size of each MPI rank's terminal when its job starts, in characters. The first size reported by the
 # rank's pane replaces it (see `ReplPane.size!`).
@@ -93,9 +100,12 @@ zoomed (see `show_selection!`). A zoom does not change `selected`, which takes e
 `routing` property names the receiving ranks while they are fewer than all (see `routing_text`). `entry` is the
 pane-number entry in progress (see `RankEntry`), or `nothing`, and `entry_error` is the message that its last Enter
 or key gave, or `nothing`. Both are shown in the tab's bar (see `sync_entry_props!`).
-`mode` is `:separate`, one pane per rank, or `:combined`, and `primary` is the rank whose pane the combined mode shows
-(see `set_mode!` and `set_primary!`). In the combined mode, input goes to every rank, whatever the selection or zoom
-are, and only the primary rank's pane is shown. Both are kept while the other mode is in use.
+`mode` is `:separate`, one pane per rank, or `:combined`, and `primary` is the rank that the combined mode compares
+the others with (see `set_mode!` and `set_primary!`). In the combined mode, input goes to every rank, whatever the
+selection or zoom are, and no rank pane is shown: the combined pane is, which shows the output of the primary rank
+and the lines of the other ranks that differ from it. `combined` is its `CombinedPanes.CombinedView`, which exists
+while the mode is combined and the ranks have panes, and `combined_rows` is the model of its rows, which QML shows.
+Both settings are kept while the other mode is in use.
 """
 mutable struct MpiTab
     const nranks::Int
@@ -114,6 +124,8 @@ mutable struct MpiTab
     entry_error::Union{Nothing, String}
     mode::Symbol
     primary::Int
+    const combined_rows::Any
+    combined::Union{Nothing, CombinedPanes.CombinedView}
 end
 
 function MpiTab(nranks::Int, command::Vector{String} = String[])
@@ -131,8 +143,12 @@ function MpiTab(nranks::Int, command::Vector{String} = String[])
     props["entryError"] = ""
     props["routing"] = ""
     props["canReset"] = false
+    props["combined"] = false
+    props["combinedTitle"] = ""
+    rows = QML.JuliaItemModel(String[], false)
+    QML.addrole!(rows, "html", identity)
     return MpiTab(nranks, command, TabView[], pane_model(), props, :starting, nothing, nothing, nothing, nothing,
-        Set{Int}(), nothing, nothing, nothing, :separate, 0)
+        Set{Int}(), nothing, nothing, nothing, :separate, 0, rows, nothing)
 end
 
 # The command of an MPI tab as the tab shows it. The default command is named as such.
@@ -209,6 +225,7 @@ function mpi_tab_model()
     QML.addrole!(model, "tabId", t -> t.id)
     QML.addrole!(model, "rankModel", t -> QML.QVariant(t.state.rank_panes))
     QML.addrole!(model, "mpiProps", t -> QML.QVariant(t.state.props.propertymap))
+    QML.addrole!(model, "combinedModel", t -> QML.QVariant(t.state.combined_rows))
     return model
 end
 
@@ -462,6 +479,12 @@ function register_functions!(win::WindowState)
     QML.qmlfunction("setMode", (id, mode) -> tab_call(tab_id -> set_mode_tab!(win, tab_id, String(mode)), win, id, nothing))
     QML.qmlfunction("setPrimaryRank", (id, text) ->
         tab_call(tab_id -> set_primary_tab!(win, tab_id, String(text)), win, id, "the tab has closed"))
+    QML.qmlfunction("combinedKey", (id, key, text, modifiers) ->
+        tab_call(tab_id -> combined_key!(win, tab_id, key, String(text), modifiers), win, id, false))
+    QML.qmlfunction("combinedPaste", (id, text) ->
+        tab_call(tab_id -> combined_paste!(win, tab_id, String(text)), win, id, false))
+    QML.qmlfunction("combinedSized", (id, w, h, cw, ch) ->
+        tab_call(tab_id -> combined_sized!(win, tab_id, w, h, cw, ch), win, id, nothing))
     QML.qmlfunction("shortcutKey", (id, key, modifiers) ->
         pane_call(view -> shortcut_key_pane!(win, view, Int(key), Int(modifiers)), win, id, false))
     QML.qmlfunction("openShortcuts", () -> guarded(() -> shortcut_dialog_open!(win), win, "unexpected error"))
@@ -544,7 +567,9 @@ function service!(win::WindowState)
         LINES_PER_TICK, win.offset)
     # Ranks end while their output is fed, so whether the job has ended is checked afterwards.
     for tab in win.tabs.tabs
-        tab.kind === :mpi && update_job_state!(tab.state)
+        tab.kind === :mpi || continue
+        update_job_state!(tab.state)
+        service_combined!(tab.state)
     end
     return nothing
 end
@@ -628,6 +653,7 @@ function show_selection!(win::WindowState)
         shown = tab.id == current
         mpi = tab.kind === :mpi ? tab.state : nothing
         if mpi !== nothing
+            update_combined!(mpi)
             mpi.props["zoomed"] = mpi.zoomed !== nothing
             single = shown_rank(mpi) !== nothing
             single == mpi.props["single"] || (mpi.props["single"] = single)
@@ -1064,7 +1090,7 @@ end
 # the selected ranks, or a note that the combined mode sends input to every pane. Empty when every rank receives
 # input otherwise.
 function routing_text(mpi::MpiTab)
-    mpi.mode === :combined && return "Combined output: input goes to every pane"
+    mpi.mode === :combined && return "$(combined_title(mpi)): input goes to every pane"
     mpi.zoomed !== nothing && return "Input goes to pane $(mpi.zoomed) only, while zoomed"
     isempty(mpi.selected) && return ""
     labels = string.(sort!(collect(mpi.selected)))
@@ -1115,18 +1141,19 @@ function toggle_zoom!(mpi::MpiTab, rank::Integer)
     return nothing
 end
 
-# The rank whose pane fills the grid, or `nothing` while every rank has a pane: the primary rank in the combined
-# mode, else the zoomed rank if there is one.
-shown_rank(mpi::MpiTab) = mpi.mode === :combined ? mpi.primary : mpi.zoomed
+# The rank whose pane fills the grid, or `nothing` while every rank has a pane or the combined pane is shown: the
+# zoomed rank, if there is one and the mode is separate.
+shown_rank(mpi::MpiTab) = mpi.mode === :combined ? nothing : mpi.zoomed
 
-# Whether the rank pane `view` is hidden because another rank of its MPI tab is shown alone.
-zoom_hides(mpi::MpiTab, view::TabView) = shown_rank(mpi) !== nothing && view.rank != shown_rank(mpi)
+# Whether the rank pane `view` is hidden: in the combined mode every rank pane is, since the combined pane is shown
+# instead, and otherwise the panes of the ranks other than the zoomed one are.
+zoom_hides(mpi::MpiTab, view::TabView) = mpi.mode === :combined || (shown_rank(mpi) !== nothing && view.rank != shown_rank(mpi))
 
 const MODES = (:separate, :combined)
 
-# Set the display mode of an MPI tab: `:separate` shows a pane for each rank, and `:combined` shows the primary
-# rank's pane alone and sends input to every rank. The selection, the zoom and every pane's output are kept.
-# Throws for any other mode.
+# Set the display mode of an MPI tab: `:separate` shows a pane for each rank, and `:combined` shows the combined
+# pane and sends input to every rank. The selection, the zoom and every pane's output are kept. Throws for any
+# other mode.
 function set_mode!(win::WindowState, mpi::MpiTab, mode::Symbol)
     mode in MODES || error("unknown mode $(repr(mode)): it must be one of $(join(repr.(MODES), ", "))")
     mpi.mode = mode
@@ -1151,7 +1178,84 @@ function set_primary!(win::WindowState, mpi::MpiTab, rank::Integer)
     0 <= rank < mpi.nranks || error("rank $rank is not one of the $(mpi.nranks) ranks of this MPI tab")
     mpi.primary = Int(rank)
     show_selection!(win)
+    sync_selection_props!(mpi)
     return nothing
+end
+
+# The header of the combined pane, which is also the start of the bar's text.
+combined_title(mpi::MpiTab) = "Combined output, primary rank $(mpi.primary)"
+
+# Make the combined view of `mpi` match its mode and primary rank. It is dropped, with its rows, when the mode is
+# separate or the primary rank changed, and it is made from the complete logs of the ranks when the mode is combined
+# and the ranks have panes (the rows then fill over the next passes of the event loop, see `service_combined!`).
+function update_combined!(mpi::MpiTab)
+    combined = mpi.mode === :combined
+    combined == mpi.props["combined"] || (mpi.props["combined"] = combined)
+    title = combined ? combined_title(mpi) : ""
+    title == mpi.props["combinedTitle"] || (mpi.props["combinedTitle"] = title)
+    view = mpi.combined
+    if view !== nothing && !(combined && view.primary == mpi.primary)
+        n = length(view.rows)
+        n > 0 && QML.remove_rows!(mpi.combined_rows, 1, n)
+        mpi.combined = nothing
+    end
+    if combined && mpi.combined === nothing && !isempty(mpi.views)
+        primary = primary_view(mpi)
+        rows = QML.get_julia_data(mpi.combined_rows).values[]
+        mpi.combined = CombinedPanes.CombinedView([v.rank for v in mpi.views], [v.session.log for v in mpi.views],
+            mpi.primary, primary.session.pane; rows,
+            remove_rows = (rows, from, count) -> QML.remove_rows!(mpi.combined_rows, from, count),
+            push_row = (rows, row) -> push!(mpi.combined_rows, row))
+    end
+    return nothing
+end
+
+# The pane of the primary rank of `mpi`. Throws if the tab has no such pane.
+function primary_view(mpi::MpiTab)
+    view = get(mpi.views, mpi.primary + 1, nothing)
+    (view !== nothing && view.rank == mpi.primary) || error("the primary rank $(mpi.primary) has no pane in this MPI tab")
+    return view
+end
+
+# One pass of the combined output of `mpi`: read the new log entries into the stream and update the rows.
+function service_combined!(mpi::MpiTab)
+    view = mpi.combined
+    view === nothing && return nothing
+    CombinedPanes.feed_logs!(view, COMBINED_ENTRIES_PER_TICK)
+    CombinedPanes.publish!(view)
+    return nothing
+end
+
+# Called from QML for each key press in the combined pane of the MPI tab `id`. The primary rank's pane stands for
+# the focused pane, so the key goes to every rank (see `route_input!`). Returns whether it was sent.
+function combined_key!(win::WindowState, id::Int, key, text, modifiers)
+    mpi = combined_tab(win, id)
+    return key_input!(win, primary_view(mpi), key, text, modifiers)
+end
+
+# Called from QML for each paste in the combined pane of the MPI tab `id`.
+function combined_paste!(win::WindowState, id::Int, text)
+    mpi = combined_tab(win, id)
+    return paste_input!(win, primary_view(mpi), text)
+end
+
+# Called from QML with the size of the combined pane of the MPI tab `id`, in pixels, and the measured cell size.
+# Every rank takes this size, so that the ranks' own lines and prompts fit the pane. A pane that has just stopped
+# being shown reports nothing.
+function combined_sized!(win::WindowState, id::Int, w, h, cw, ch)
+    mpi = mpi_state(win, id, "a combined pane")
+    mpi.mode === :combined || return nothing
+    for view in mpi.views
+        pane_sized!(view, w, h, cw, ch)
+    end
+    return nothing
+end
+
+# The state of the MPI tab `id`, which must be in the combined mode.
+function combined_tab(win::WindowState, id::Int)
+    mpi = mpi_state(win, id, "a combined pane")
+    mpi.mode === :combined || error("event for the combined pane of tab $id, which is not in the combined mode")
+    return mpi
 end
 
 # Set the display mode of the MPI tab `id` from the Mode menu (see `set_mode!`). Throws if tab `id` is not an MPI tab.

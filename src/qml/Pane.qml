@@ -16,7 +16,8 @@ import jlqml
 // gives it the focus, and its border is dim while it does not have the focus. A rank pane cannot be
 // restarted, so its end prompt has no Restart button and Return does nothing there. A rank pane has a
 // selection box, which Julia uses to choose the ranks that receive input. The box is checked with a cross
-// while its rank is the only one that receives input. A rank pane also has a zoom button, a magnifying
+// while its rank is selected; input goes to the selected ranks, or to every rank when none is selected. A rank
+// pane also has a zoom button, a magnifying
 // glass which Julia uses to show its rank alone; it is highlighted while its rank is zoomed.
 //
 // The pane holds keyboard focus. Each key press is passed to Julia, which writes the bytes for the
@@ -442,9 +443,9 @@ Rectangle {
     }
 
     // The selection box of a rank pane, at the top-right of the output, just left of the scrollbar. It is a
-    // square the height of the rank badge. It shows `props.selected` as a cross. Clicking it toggles the
-    // selection of the rank (Julia.toggleRank). A press gives the pane the focus, so that the keyboard stays
-    // with a rank pane after the click. The tooltip says what the click does.
+    // square the height of the rank badge. It shows `props.selected` as a cross. Clicking it adds the rank to
+    // the selection, or removes it (Julia.toggleRank). A press gives the pane the focus, so that the keyboard
+    // stays with a rank pane after the click. The tooltip says what the click does.
     Rectangle {
         id: selectButton
         readonly property real side: rankBadge.height
@@ -490,7 +491,7 @@ Rectangle {
 
         Controls.ToolTip.visible: selectMouse.containsMouse
         Controls.ToolTip.delay: 500
-        Controls.ToolTip.text: props.selected ? "Send keys to all ranks" : "Send keys only to this rank"
+        Controls.ToolTip.text: props.selected ? "Remove this rank from the selection" : "Add this rank to the selection"
     }
 
     // Shown after the REPL has ended, or after a rank's connection has failed. It lies over the bottom of the

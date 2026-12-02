@@ -17,9 +17,10 @@ import jlqml
 // Restart MPI button starts it again in the same panes. While a rank is zoomed (`mpiProps.zoomed`), the grid has
 // one column, so that the zoomed pane fills it, and the other rank panes are hidden (`zoomHidden`).
 //
-// The Select and Zoom shortcuts, and the pane-number entry that follows them, are handled by Julia in the rank
-// pane that has the focus (Pane.qml, `Julia.shortcutKey`; see Gui.jl). The entry's prompt is shown in the bar
-// above the grid.
+// The Select, Zoom and Reset shortcuts, and the pane-number entry that follows the first two, are handled by Julia
+// in the rank pane that has the focus (Pane.qml, `Julia.shortcutKey`; see Gui.jl). The entry's prompt is shown in the
+// bar above the grid. The Reset button (`Julia.resetSelection`) ends a zoom if one is active, and otherwise clears the
+// selection. It is enabled while a rank is selected or zoomed (`mpiProps.canReset`).
 Item {
     id: mpiTab
 
@@ -97,13 +98,15 @@ Item {
             id: barMessage
             anchors.left: parent.left
             anchors.right: parent.right
-            // Leaves room for the buttons, which are at most 112 pixels wide and 12 pixels from the note.
-            anchors.rightMargin: 124
+            // Leaves room for the Reset button (80 pixels wide) and for Kill MPI or Restart MPI (at most 112 pixels
+            // wide), each with a gap of 12 pixels.
+            anchors.rightMargin: 216
             anchors.verticalCenter: parent.verticalCenter
             // While the pane-number entry is open, the bar shows its prompt, and then the error of its last key.
+            // Otherwise it shows the job's message, or else which ranks receive input while they are not all.
             text: mpiTab.mpiProps.entry !== ""
                 ? mpiTab.mpiProps.entry + (mpiTab.mpiProps.entryError !== "" ? "  " + mpiTab.mpiProps.entryError : "")
-                : mpiTab.mpiProps.message
+                : (mpiTab.mpiProps.message !== "" ? mpiTab.mpiProps.message : mpiTab.mpiProps.routing)
             elide: Text.ElideRight
             color: mpiTab.mpiProps.entryError !== "" || mpiTab.mpiProps.messageFailed
                 || mpiTab.mpiProps.status === "killed" ? "#f7768e" : "#a9b1d6"
@@ -111,6 +114,34 @@ Item {
         }
 
         // The buttons take no keyboard focus, so that the focus stays in a rank pane, where the shortcuts are read.
+        // Clears the selection, so that input reaches every rank again. It is enabled while a rank is selected, and
+        // is placed to the left of Kill MPI and Restart MPI. A zoom is not changed by it.
+        Controls.Button {
+            id: resetButton
+            anchors.right: parent.right
+            anchors.rightMargin: 124
+            anchors.verticalCenter: parent.verticalCenter
+            focusPolicy: Qt.NoFocus
+            enabled: mpiTab.mpiProps.canReset
+            text: "Reset"
+            implicitWidth: 80
+            implicitHeight: 28
+            onClicked: Julia.resetSelection(mpiTab.tabId)
+
+            contentItem: Text {
+                text: resetButton.text
+                color: resetButton.enabled ? "#c0caf5" : "#565f89"
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                font.pixelSize: 13
+            }
+            background: Rectangle {
+                radius: 3
+                color: resetButton.enabled && resetButton.down ? "#1f2335" : resetButton.enabled ? "#292e42" : "#1f2335"
+                border.color: "#292e42"
+            }
+        }
+
         Controls.Button {
             id: killButton
             anchors.right: parent.right

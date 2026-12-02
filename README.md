@@ -143,6 +143,21 @@ cancels. A number that names no pane, or no number at all, shows an error in the
 that the number can be corrected. Any other key is refused with a message, and no key typed at the prompt reaches a
 rank. Outside the prompt, a rank pane takes keys as usual. In a serial REPL tab, the shortcuts do nothing.
 
+The Select box at the top right of each rank pane chooses the ranks that receive typed input and pastes. A click
+on it adds the rank to the selection, or removes it when it is already selected; a selected rank's box shows a
+cross. Any number of ranks may be selected. Input from a rank pane then goes to the selected ranks only: their
+panes are the highlighted ones, and the panes that do not receive input are dimmed. With no rank selected, input
+goes to every rank.
+The Reset button in the bar above the panes, and the Reset shortcut (default `F3`), act on an MPI tab as follows.
+While a rank is zoomed, Reset ends the zoom, and the selection stays as it is, including any change made while zoomed.
+Otherwise Reset clears the selection, so that input goes to every rank again. The Reset button is enabled while a rank
+is selected or zoomed. The Reset shortcut acts at once, with no pane number, and also cancels a pane-number entry in
+progress; with nothing selected and no zoom, it does nothing.
+While the selection is not all the ranks, the bar says which panes receive input, such as "Input goes to panes 1
+and 3". While a rank is zoomed, input goes to that rank alone, and the bar says so; a change to the selection made
+while zoomed takes effect when the zoom ends. A selected rank keeps its place in the selection when it ends or its
+job is killed, and it receives input again after the job is restarted.
+
 Programs in the window can ask the terminal for its cursor position, its screen size or its device
 attributes, and the window answers, so a program that waits for the reply does not stall. Those replies
 are not typed input: they do not scroll the pane or clear a selection.
@@ -191,8 +206,8 @@ combination, for example `F2`, `Ctrl+A` or `Ctrl+Meta+B`. The first field has th
 with the focus shows a highlighted border. Tab and Shift+Tab move between the fields and the other controls, and
 Return, Enter and Escape keep their usual meanings. A press of a modifier key alone is ignored. Any other key that is
 not a shortcut key, such as Backspace, Delete or a punctuation key, leaves the value unchanged and shows an error in the
-dialog. The Reset button restores the value from the layer below the local one. Select and Zoom apply to MPI tabs (see
-Usage), and take effect as soon as the dialog is closed with OK. Reset has no effect yet.
+dialog. The Reset button restores the value from the layer below the local one. Select, Zoom and Reset apply to MPI
+tabs (see Usage), and take effect as soon as the dialog is closed with OK.
 
 A shortcut is a key, with optional modifiers before it. The modifiers are any set of `Ctrl`, `Alt`, `Shift` and
 `Meta`, each at most once, in any order, and `Control` is accepted for `Ctrl`. The key is `F1` to `F12`, a letter or

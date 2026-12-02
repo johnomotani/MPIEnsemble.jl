@@ -192,3 +192,14 @@ end
     @test p.pane.rows[N - 2, 1] == ""
     @test PM.cursor_slot(p.pane) == (N, 1)
 end
+
+@testset "a change of width alone refills the pane with the reflowed screen" begin
+    p = pane_with("abcdefghi"; rows = 3, cols = 10)
+    N = size(p.pane.rows, 1)
+    @test plain(p.pane.rows[N, 1]) == "abcdefghi"
+    empty!(p.calls[])
+    VTP.resize_screen!(p.term, 3, 4)
+    PM.set_screen_rows!(p.pane, 3)
+    @test p.calls[] == [(:change, 1, PM.WINDOW_ROWS)]
+    @test [plain(p.pane.rows[N - 3 + k, 1]) for k in 1:3] == ["abcd", "efgh", "i"]
+end

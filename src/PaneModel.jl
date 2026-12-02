@@ -295,14 +295,16 @@ end
 """
     set_screen_rows!(pane, rows)
 
-Change the number of screen rows shown, and refill. The terminal must already have `rows` rows.
+Set the number of screen rows shown, and refill. The terminal must already have `rows` rows. The pane is
+refilled even when the row count is unchanged, since the terminal may have been reflowed to a new width.
 A change of the row count clears the selection.
 """
 function set_screen_rows!(p::Pane, screen_rows::Integer)
     r = check_rows(screen_rows)
-    r == p.screen_rows && return p
-    p.screen_rows = r
-    p.selection = nothing
+    if r != p.screen_rows
+        p.screen_rows = r
+        p.selection = nothing
+    end
     p.top = p.follow ? follow_top(p) : clamp_top(p, p.top)
     return refill!(p)
 end

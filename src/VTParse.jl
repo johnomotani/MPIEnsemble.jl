@@ -910,46 +910,162 @@ end
 """
     resize_screen!(t, rows, cols)
 
-Change the screen size. Columns are truncated or padded with blanks. Rows are removed from the
-bottom when they lie below the cursor, and otherwise from the top, where they are handled as rows
-leaving the screen (appended to the log, unless the alternate screen is active). The scroll region
-is reset to the whole screen. Lines already in the log are not reflowed. Text removed by truncation
-or by removing a row from the bottom is counted as discarded when the row had not been emitted.
+Change the screen size. When the width changes, the logical lines on the main screen that have not
+been emitted are re-wrapped to the new width, so their text is kept. Rows of lines that have been
+emitted are cut or padded to the new width, as their text is in the log. While the alternate screen
+is active, the rows are cut or padded and the main screen is resized in place.
+Rows are removed from the bottom when they lie below the cursor, and otherwise from the top, where
+they are handled as rows leaving the screen (appended to the log, unless the alternate screen is
+active). The scroll region is reset to the whole screen. Lines already in the log are not reflowed.
+Text that is cut off, or in rows removed from the bottom, is counted as discarded when the row had
+not been emitted.
 """
 function resize_screen!(t::Terminal, rows::Integer, cols::Integer)
     r, c = Int(rows), Int(cols)
     (r >= 1 && c >= 1) || throw(ArgumentError("terminal size must be at least 1 by 1, got $rows by $cols"))
-    old_rows = t.rows
     old_top = t.top
     if old_top != 1
         emit_pending!(t)
     end
-    t.top, t.bottom = 1, old_rows
-    for k in eachindex(t.screen)
-        row = t.screen[k]
-        if c < length(row) && !t.done[k] && !is_alternate(t) && has_text(row[(c + 1):end])
-            t.discarded += 1
-        end
-        n = length(row)
-        if c < n
-            resize!(row, c)
+    t.top = 1
+    reflowed = false
+    if c != t.cols
+        if is_alternate(t)
+            for k in eachindex(t.screen)
+                t.screen[k] = fit_cells(t.screen[k], c)
+            end
         else
-            append!(row, fill(blank_cell(t), c - n))
+            reflow_screen!(t, c)
+            reflowed = true
         end
     end
-    if r > old_rows
-        for _ in 1:(r - old_rows)
-            push!(t.screen, fill(blank_cell(t), c))
+    t.cols = c
+    t.bottom = length(t.screen)
+    fit_rows!(t, r)
+    t.rows = r
+    t.top, t.bottom = 1, r
+    t.row = clamp(t.row, 1, r)
+    t.col = clamp(t.col, 1, c)
+    t.pending_wrap = reflowed && t.pending_wrap
+    t.saved_row = clamp(t.saved_row, 1, r)
+    t.saved_col = clamp(t.saved_col, 1, c)
+    if t.main !== nothing
+        resize_saved!(t, t.main, r, c)
+    end
+    return t
+end
+
+# A row of `cells` cut or padded with blanks to `c` cells.
+function fit_cells(cells::Vector{Cell}, c::Int)
+    n = length(cells)
+    c == n && return cells
+    out = fill(BLANK_CELL, c)
+    copyto!(out, 1, cells, 1, min(n, c))
+    return out
+end
+
+# A cell that shows something: a character other than a space, or a space that is drawn with a
+# background colour or an attribute.
+is_content(cell::Cell) = cell.char != ' ' || cell.style.bg != -1 || cell.style.attrs != 0
+
+# Re-wraps the main screen to `c` columns. A logical line is a run of rows joined by `wrapped`, as
+# `emit_screen!` treats it. A line that has not been emitted is joined into one sequence of cells, which
+# is cut into rows of `c` cells, and the cursor keeps its place in that sequence. Emitted lines keep
+# their rows, cut or padded to `c`. Sets the rows, `wrapped`, `done`, and the cursor's row, column and
+# pending wrap for the new width. The number of rows may change; `fit_rows!` brings it to the screen's
+# height. Text that has not been emitted is never discarded here.
+function reflow_screen!(t::Terminal, c::Int)
+    old_c = t.cols
+    screen = Vector{Cell}[]
+    wrapped = Bool[]
+    done = Bool[]
+    cursor_row, cursor_col, cursor_pending = 1, 1, false
+    r = 1
+    while r <= t.rows
+        e = line_end(t, r)
+        base = length(screen)
+        here = r <= t.row <= e
+        if t.done[r]
+            for k in r:e
+                push!(screen, fit_cells(t.screen[k], c))
+                push!(wrapped, t.wrapped[k])
+                push!(done, true)
+            end
+            if here
+                cursor_row = base + (t.row - r) + 1
+                cursor_col = min(t.col, c)
+            end
+            r = e + 1
+            continue
+        end
+        cells = reduce(vcat, t.screen[r:e])
+        idx = here ? t.row - r : 0
+        keep = something(findlast(is_content, cells), 0)
+        # The cursor is on its line's text when it is at or before the last cell with content (a pending
+        # wrap is after the last written cell). A cursor placed beyond the text keeps its row, as a cursor
+        # moved to an empty part of the screen does not create rows.
+        p = idx * old_c + t.col - 1
+        in_text = here && (t.pending_wrap || p <= keep)
+        n = if !in_text
+            keep
+        elseif t.pending_wrap
+            max(keep, idx * old_c + old_c)
+        else
+            max(keep, p + 1)
+        end
+        nchunks = max(1, cld(n, c))
+        flat = fill(blank_cell(t), nchunks * c)
+        copyto!(flat, 1, cells, 1, n)
+        for k in 1:nchunks
+            push!(screen, flat[((k - 1) * c + 1):(k * c)])
+            push!(wrapped, k == 1 ? t.wrapped[r] : true)
+            push!(done, false)
+        end
+        if here
+            if !in_text
+                cursor_row = base + min(idx, nchunks - 1) + 1
+                cursor_col = min(t.col, c)
+            elseif t.pending_wrap
+                # The last written cell is at `x`. With the cursor after it on the last column, the cursor
+                # stays pending a wrap, as it was before.
+                x = idx * old_c + old_c - 1
+                col = x % c + 1
+                cursor_row = base + x ÷ c + 1
+                cursor_col = col == c ? c : col + 1
+                cursor_pending = col == c
+            else
+                cursor_row = base + p ÷ c + 1
+                cursor_col = p % c + 1
+            end
+        end
+        r = e + 1
+    end
+    t.screen = screen
+    t.wrapped = wrapped
+    t.done = done
+    t.row = cursor_row
+    t.col = cursor_col
+    t.pending_wrap = cursor_pending
+    return t
+end
+
+# Brings the screen to `r` rows. Rows below the cursor are removed first, then rows from the top,
+# which leave the screen as `leave_top!` does. Added rows are blank.
+function fit_rows!(t::Terminal, r::Int)
+    n = length(t.screen)
+    if n < r
+        for _ in 1:(r - n)
+            push!(t.screen, fill(blank_cell(t), t.cols))
             push!(t.wrapped, false)
             push!(t.done, false)
         end
-    elseif r < old_rows
-        below = old_rows - t.row
-        from_bottom = min(below, old_rows - r)
+    elseif n > r
+        below = n - t.row
+        from_bottom = min(below, n - r)
         for _ in 1:from_bottom
             remove_row!(t, length(t.screen))
         end
-        from_top = old_rows - r - from_bottom
+        from_top = n - r - from_bottom
         for _ in 1:from_top
             t.done[1] || is_alternate(t) || leave_top!(t, 1)
             deleteat!(t.screen, 1)
@@ -957,16 +1073,6 @@ function resize_screen!(t::Terminal, rows::Integer, cols::Integer)
             deleteat!(t.done, 1)
             t.row -= 1
         end
-    end
-    t.rows, t.cols = r, c
-    t.top, t.bottom = 1, r
-    t.row = clamp(t.row, 1, r)
-    t.col = clamp(t.col, 1, c)
-    t.pending_wrap = false
-    t.saved_row = clamp(t.saved_row, 1, r)
-    t.saved_col = clamp(t.saved_col, 1, c)
-    if t.main !== nothing
-        resize_saved!(t, t.main, r, c)
     end
     return t
 end

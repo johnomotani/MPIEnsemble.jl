@@ -215,11 +215,11 @@ mt_all_show(views, text) = all(occursin(text, mt_text(v)) for v in views)
         try
             MT_GUI.open_mpi_tab!(win)
             mpi = mt_mpi(win)
-            @test isempty(mpi.targets)
+            @test isempty(mpi.selected)
             mt_run_until(() -> mpi.status !== :starting, win)
             mt_size!(win)
             mt_run_until(() -> all(occursin("resize 25 100", mt_text(v)) for v in mpi.views), win)
-            @test mpi.targets == Set(0:2)
+            @test isempty(mpi.selected)
             @test mpi.zoomed === nothing
             @test [v.rank for v in MT_GUI.route_targets(mpi)] == [0, 1, 2]
 
@@ -273,7 +273,7 @@ end
     end
 end
 
-@testset "MPI tab: only the ranks in targets receive input" begin
+@testset "MPI tab: only the selected ranks receive input" begin
     mt_with() do
         win = MT_GUI.WindowState("", nothing, 3; launch_options = MT_OPTIONS)
         try
@@ -283,7 +283,8 @@ end
             mt_size!(win)
             mt_run_until(() -> all(occursin("resize 25 100", mt_text(v)) for v in mpi.views), win)
 
-            mpi.targets = Set([0, 2])
+            MT_GUI.toggle_rank!(mpi, 0)
+            MT_GUI.toggle_rank!(mpi, 2)
             @test [v.rank for v in MT_GUI.route_targets(mpi)] == [0, 2]
             @test MT_GUI.key_input!(win, mpi.views[1], 0, "subset-zero", 0) === true
             mt_run_until(() -> occursin("subset-zero", mt_text(mpi.views[1])) &&
@@ -295,13 +296,17 @@ end
                 occursin("subset-one", mt_text(mpi.views[3])), win)
             @test !occursin("subset-one", mt_text(mpi.views[2]))
 
-            # A target without a pane is an error, not a silent skip.
-            mpi.targets = Set([0, 5])
-            @test_throws "a target rank of this MPI tab has no pane" MT_GUI.route_targets(mpi)
-            mpi.targets = Set(0:2)
+            # A selected rank without a pane is an error, not a silent skip.
+            push!(mpi.selected, 5)
+            @test_throws "a selected rank of this MPI tab has no pane" MT_GUI.route_targets(mpi)
+            delete!(mpi.selected, 5)
 
-            # Every rank is a target again. "subset-all" reaches every rank, and the earlier input has been
-            # echoed in each rank before it.
+            # With no rank selected, every rank receives input again. "subset-all" reaches every rank, and the
+            # earlier input has been echoed in each rank before it.
+            MT_GUI.toggle_rank!(mpi, 0)
+            MT_GUI.toggle_rank!(mpi, 2)
+            @test isempty(mpi.selected)
+            @test [v.rank for v in MT_GUI.route_targets(mpi)] == [0, 1, 2]
             @test MT_GUI.key_input!(win, mpi.views[1], 0, "subset-all", 0) === true
             mt_run_until(() -> mt_all_show(mpi.views, "subset-all"), win)
             @test !occursin("subset-one", mt_text(mpi.views[2]))
@@ -312,33 +317,41 @@ end
     end
 end
 
-@testset "MPI tab: selecting a rank sets the targets, and toggling clears the selection" begin
+@testset "MPI tab: toggling a rank adds it to the selection, or removes it" begin
     mpi = MT_GUI.MpiTab(3)
-    @test isempty(mpi.targets)
-    @test mpi.selected === nothing
-    MT_GUI.select_rank!(mpi, 2)
-    @test mpi.targets == Set([2])
-    @test mpi.selected == 2
-    # Selecting another rank moves the selection.
-    MT_GUI.select_rank!(mpi, 0)
-    @test mpi.targets == Set([0])
-    @test mpi.selected == 0
-    # Toggling the selected rank clears the selection, so every rank is a target; toggling another rank
-    # selects it alone.
+    @test isempty(mpi.selected)
+    MT_GUI.toggle_rank!(mpi, 2)
+    @test mpi.selected == Set([2])
     MT_GUI.toggle_rank!(mpi, 0)
-    @test mpi.targets == Set(0:2)
-    @test mpi.selected === nothing
+    @test mpi.selected == Set([0, 2])
+    MT_GUI.toggle_rank!(mpi, 2)
+    @test mpi.selected == Set([0])
+    MT_GUI.toggle_rank!(mpi, 0)
+    @test isempty(mpi.selected)
+    # A rank that is not one of the job's ranks is an error, and leaves the selection as it was.
     MT_GUI.toggle_rank!(mpi, 1)
-    @test mpi.targets == Set([1])
-    @test mpi.selected == 1
-    MT_GUI.toggle_rank!(mpi, 1)
-    @test mpi.targets == Set(0:2)
-    @test mpi.selected === nothing
-    # A rank that is not one of the job's ranks is an error, and leaves the targets as they were.
-    @test_throws "rank 3 is not one of the 3 ranks of this MPI tab" MT_GUI.select_rank!(mpi, 3)
+    @test_throws "rank 3 is not one of the 3 ranks of this MPI tab" MT_GUI.toggle_rank!(mpi, 3)
     @test_throws "rank -1 is not one of the 3 ranks of this MPI tab" MT_GUI.toggle_rank!(mpi, -1)
-    @test mpi.targets == Set(0:2)
-    @test mpi.selected === nothing
+    @test mpi.selected == Set([1])
+end
+
+@testset "MPI tab: the bar names the ranks that receive input, when they are not all" begin
+    mpi = MT_GUI.MpiTab(5)
+    @test MT_GUI.routing_text(mpi) == ""
+    MT_GUI.toggle_rank!(mpi, 3)
+    @test MT_GUI.routing_text(mpi) == "Input goes to pane 3"
+    MT_GUI.toggle_rank!(mpi, 1)
+    @test MT_GUI.routing_text(mpi) == "Input goes to panes 1 and 3"
+    MT_GUI.toggle_rank!(mpi, 0)
+    @test MT_GUI.routing_text(mpi) == "Input goes to panes 0, 1 and 3"
+    # A zoomed rank receives input alone, whatever is selected.
+    mpi.zoomed = 4
+    @test MT_GUI.routing_text(mpi) == "Input goes to pane 4 only, while zoomed"
+    mpi.zoomed = nothing
+    MT_GUI.toggle_rank!(mpi, 0)
+    MT_GUI.toggle_rank!(mpi, 1)
+    MT_GUI.toggle_rank!(mpi, 3)
+    @test MT_GUI.routing_text(mpi) == ""
 end
 
 @testset "MPI tab: a Select button sends keys and pastes only to its rank" begin
@@ -353,13 +366,12 @@ end
             # The pane of rank 2 is the third in rank order.
             @test [v.rank for v in mpi.views] == [0, 1, 2]
             two = mpi.views[3]
-            @test mpi.selected === nothing
+            @test isempty(mpi.selected)
             @test [v.props["selected"] for v in mpi.views] == [false, false, false]
             @test [v.props["dimmed"] for v in mpi.views] == [false, false, false]
 
             MT_GUI.toggle_rank_pane!(win, two)
-            @test mpi.selected == 2
-            @test mpi.targets == Set([2])
+            @test mpi.selected == Set([2])
             @test [v.props["selected"] for v in mpi.views] == [false, false, true]
             @test [v.props["dimmed"] for v in mpi.views] == [true, true, false]
 
@@ -378,15 +390,15 @@ end
 
             # Toggling the selected rank again sends input to every rank, and clears the dimming.
             MT_GUI.toggle_rank_pane!(win, two)
-            @test mpi.targets == Set(0:2)
+            @test isempty(mpi.selected)
             @test [v.props["selected"] for v in mpi.views] == [false, false, false]
             @test [v.props["dimmed"] for v in mpi.views] == [false, false, false]
             @test MT_GUI.key_input!(win, mpi.views[1], 0, "all-again", 0) === true
             mt_run_until(() -> mt_all_show(mpi.views, "all-again"), win)
 
-            # A Select button on another pane moves the selection to that pane.
+            # With no rank selected, a Select button selects its pane alone.
             MT_GUI.toggle_rank_pane!(win, mpi.views[1])
-            @test mpi.targets == Set([0])
+            @test mpi.selected == Set([0])
             @test [v.props["selected"] for v in mpi.views] == [true, false, false]
             @test win.failure === nothing
         finally
@@ -411,7 +423,7 @@ end
             mt_size!(win)
             mt_run_until(() -> all(occursin("resize 25 100", mt_text(v)) for v in mpi.views), win)
 
-            @test mpi.targets == Set([2])
+            @test mpi.selected == Set([2])
             @test [v.props["selected"] for v in mpi.views] == [false, false, true]
             @test MT_GUI.key_input!(win, mpi.views[1], 0, "after-restart", 0) === false
             mt_run_until(() -> occursin("after-restart", mt_text(mpi.views[3])), win)
@@ -436,21 +448,19 @@ end
             mt_run_until(() -> all(occursin("resize 25 100", mt_text(v)) for v in mpi.views), win)
             view = only(mpi.views)
 
-            # The only rank is the only target, but no rank is selected, so nothing is shown as selected or dimmed.
-            @test mpi.targets == Set([0])
-            @test mpi.selected === nothing
+            # The only rank receives input, but no rank is selected, so nothing is shown as selected or dimmed.
+            @test isempty(mpi.selected)
+            @test [v.rank for v in MT_GUI.route_targets(mpi)] == [0]
             @test view.props["selected"] == false
             @test view.props["dimmed"] == false
 
             MT_GUI.toggle_rank_pane!(win, view)
-            @test mpi.selected == 0
-            @test mpi.targets == Set([0])
+            @test mpi.selected == Set([0])
             @test view.props["selected"] == true
             @test view.props["dimmed"] == false
 
             MT_GUI.toggle_rank_pane!(win, view)
-            @test mpi.selected === nothing
-            @test mpi.targets == Set([0])
+            @test isempty(mpi.selected)
             @test view.props["selected"] == false
             @test view.props["dimmed"] == false
 
@@ -482,15 +492,187 @@ end
             mt_size!(win)
             mt_run_until(() -> all(occursin("resize 25 100", mt_text(v)) for v in mpi.views), win)
 
-            @test mpi.selected == 0
-            @test mpi.targets == Set([0])
+            @test mpi.selected == Set([0])
             @test view.props["selected"] == true
             @test view.props["dimmed"] == false
 
             # Toggling after the restart clears the selection, as before it.
             MT_GUI.toggle_rank_pane!(win, view)
-            @test mpi.selected === nothing
+            @test isempty(mpi.selected)
             @test view.props["selected"] == false
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+    @test mt_fake_processes_gone()
+end
+
+# Start a job of 5 ranks in `win`, and wait until the panes of the ranks in `sized` are sized. Returns the MPI tab state.
+function mt_start_five!(win; sized = 0:4)
+    MT_GUI.open_mpi_tab!(win)
+    mpi = mt_mpi(win)
+    mt_run_until(() -> mpi.status !== :starting, win)
+    mt_size!(win)
+    mt_run_until(() -> all(occursin("resize 25 100", mt_text(v)) for v in mpi.views if v.rank in sized), win)
+    return mpi
+end
+
+@testset "MPI tab: selecting panes 1 and 3 of five highlights both, and input reaches only them" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, 5; launch_options = MT_OPTIONS)
+        try
+            mpi = mt_start_five!(win)
+            MT_GUI.toggle_rank_pane!(win, mpi.views[2])
+            MT_GUI.toggle_rank_pane!(win, mpi.views[4])
+            @test mpi.selected == Set([1, 3])
+            @test [v.rank for v in MT_GUI.route_targets(mpi)] == [1, 3]
+            @test [v.props["selected"] for v in mpi.views] == [false, true, false, true, false]
+            @test [v.props["dimmed"] for v in mpi.views] == [true, false, true, false, true]
+            @test mpi.props["routing"] == "Input goes to panes 1 and 3"
+
+            # Typing in a receiving pane reaches both receivers. A pane that does not receive is refused.
+            @test MT_GUI.key_input!(win, mpi.views[1], 0, "not-sent", 0) === false
+            @test MT_GUI.key_input!(win, mpi.views[2], 0, "typed-two", 0) === true
+            mt_run_until(() -> occursin("typed-two", mt_text(mpi.views[2])) &&
+                occursin("typed-two", mt_text(mpi.views[4])), win)
+            # A paste from the other receiver reaches the same two.
+            @test MT_GUI.paste_input!(win, mpi.views[4], "pasted-four") === true
+            mt_run_until(() -> occursin("pasted-four", mt_text(mpi.views[2])) &&
+                occursin("pasted-four", mt_text(mpi.views[4])), win)
+            for other in mpi.views[[1, 3, 5]]
+                @test !occursin("typed-two", mt_text(other))
+                @test !occursin("pasted-four", mt_text(other))
+                @test !occursin("not-sent", mt_text(other))
+            end
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+    @test mt_fake_processes_gone()
+end
+
+@testset "MPI tab: for every set of selected panes, the receivers and the highlights agree" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, 5; launch_options = MT_OPTIONS)
+        try
+            mpi = mt_start_five!(win)
+            # Each set of ranks is reached from the previous one by toggling the ranks that differ.
+            failures = String[]
+            for bits in 0:31
+                chosen = [r for r in 0:4 if bits & (1 << r) != 0]
+                for r in collect(mpi.selected)
+                    MT_GUI.toggle_rank_pane!(win, mpi.views[r + 1])
+                end
+                for r in chosen
+                    MT_GUI.toggle_rank_pane!(win, mpi.views[r + 1])
+                end
+                receivers = isempty(chosen) ? collect(0:4) : chosen
+                got_receivers = [v.rank for v in MT_GUI.route_targets(mpi)]
+                got_selected = [v.props["selected"] for v in mpi.views]
+                got_dimmed = [v.props["dimmed"] for v in mpi.views]
+                ok = got_receivers == receivers &&
+                    got_selected == [r in chosen for r in 0:4] &&
+                    got_dimmed == [!(r in receivers) for r in 0:4]
+                ok || push!(failures, "selected $chosen: receivers $got_receivers, highlights $got_selected, " *
+                    "dimmed $got_dimmed")
+            end
+            @test isempty(failures)
+            isempty(failures) || foreach(println, failures)
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+end
+
+@testset "MPI tab: unselecting one of two panes leaves the other, and unselecting both broadcasts" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, 5; launch_options = MT_OPTIONS)
+        try
+            mpi = mt_start_five!(win)
+            MT_GUI.toggle_rank_pane!(win, mpi.views[2])
+            MT_GUI.toggle_rank_pane!(win, mpi.views[4])
+            MT_GUI.toggle_rank_pane!(win, mpi.views[2])
+            @test mpi.selected == Set([3])
+            @test [v.props["selected"] for v in mpi.views] == [false, false, false, true, false]
+            @test [v.props["dimmed"] for v in mpi.views] == [true, true, true, false, true]
+            @test MT_GUI.key_input!(win, mpi.views[4], 0, "only-three", 0) === true
+            mt_run_until(() -> occursin("only-three", mt_text(mpi.views[4])), win)
+            for other in mpi.views[[1, 2, 3, 5]]
+                @test !occursin("only-three", mt_text(other))
+            end
+
+            MT_GUI.toggle_rank_pane!(win, mpi.views[4])
+            @test isempty(mpi.selected)
+            @test mpi.props["routing"] == ""
+            @test [v.props["selected"] for v in mpi.views] == fill(false, 5)
+            @test [v.props["dimmed"] for v in mpi.views] == fill(false, 5)
+            @test MT_GUI.key_input!(win, mpi.views[1], 0, "all-five", 0) === true
+            mt_run_until(() -> mt_all_show(mpi.views, "all-five"), win)
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+    @test mt_fake_processes_gone()
+end
+
+@testset "MPI tab: a selected rank that exits keeps its selection, and is refused input" begin
+    mt_with(mode = "exit_frame@1") do
+        win = MT_GUI.WindowState("", nothing, 5; launch_options = MT_OPTIONS)
+        try
+            # Rank 1 exits on its own as the job starts, so its pane is not sized.
+            mpi = mt_start_five!(win; sized = [0, 2, 3, 4])
+            MT_GUI.toggle_rank_pane!(win, mpi.views[2])
+            MT_GUI.toggle_rank_pane!(win, mpi.views[4])
+            mt_run_until(() -> mpi.views[2].props["ended"] == true, win)
+            @test mpi.status === :running
+            @test mpi.selected == Set([1, 3])
+            @test [v.rank for v in MT_GUI.route_targets(mpi)] == [1, 3]
+            @test mpi.views[2].props["selected"] == true
+            @test MT_GUI.key_input!(win, mpi.views[2], 0, "to-exited", 0) === false
+            @test MT_GUI.key_input!(win, mpi.views[4], 0, "to-three", 0) === true
+            mt_run_until(() -> occursin("to-three", mt_text(mpi.views[4])), win)
+            @test !occursin("to-three", mt_text(mpi.views[2]))
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+    @test mt_fake_processes_gone()
+end
+
+@testset "MPI tab: a killed job keeps the selected panes, which take input again after a restart" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, 5; launch_options = MT_OPTIONS)
+        try
+            tab = MT_GUI.open_mpi_tab!(win)
+            mpi = tab.state
+            mt_run_until(() -> mpi.status !== :starting, win)
+            mt_size!(win)
+            mt_run_until(() -> all(occursin("resize 25 100", mt_text(v)) for v in mpi.views), win)
+            MT_GUI.toggle_rank_pane!(win, mpi.views[2])
+            MT_GUI.toggle_rank_pane!(win, mpi.views[4])
+
+            @test MT_GUI.kill_mpi!(win, tab.id) === nothing
+            mt_run_until(() -> mpi.status === :killed, win)
+            @test mpi.selected == Set([1, 3])
+            @test [v.props["selected"] for v in mpi.views] == [false, true, false, true, false]
+            @test MT_GUI.key_input!(win, mpi.views[2], 0, "while-killed", 0) === false
+
+            @test MT_GUI.restart_mpi!(win, tab.id) === nothing
+            mt_run_until(() -> mpi.status === :running, win)
+            mt_size!(win)
+            mt_run_until(() -> all(occursin("resize 25 100", mt_text(v)) for v in mpi.views), win)
+            @test mpi.selected == Set([1, 3])
+            @test [v.rank for v in MT_GUI.route_targets(mpi)] == [1, 3]
+            @test MT_GUI.key_input!(win, mpi.views[2], 0, "after-restart-two", 0) === true
+            mt_run_until(() -> occursin("after-restart-two", mt_text(mpi.views[2])) &&
+                occursin("after-restart-two", mt_text(mpi.views[4])), win)
+            @test !occursin("after-restart-two", mt_text(mpi.views[1]))
+            @test !occursin("after-restart-two", mt_text(mpi.views[5]))
             @test win.failure === nothing
         finally
             MT_GUI.shutdown!(win)
@@ -1104,7 +1286,7 @@ mt_wrapper_pids(views) = [v.session.repl.source.connection.pid for v in views]
             @test all(!v.killed && v.failure === nothing for v in mpi.views)
             @test all(v.props["ended"] == false && v.props["exitText"] == "" for v in mpi.views)
             @test all(v.session.visible for v in mpi.views)
-            @test mpi.targets == Set(0:2)
+            @test isempty(mpi.selected)
 
             # The old job has been shut down: its launcher and wrappers have exited, and its socket directory is gone.
             @test process_exited(old_job.process)
@@ -1307,8 +1489,9 @@ end
             @test !occursin("zoom-two", mt_text(mpi.views[2]))
             mpi.zoomed = nothing
 
-            # Only the ranks in targets receive input.
-            mpi.targets = Set([0, 2])
+            # Only the selected ranks receive input.
+            MT_GUI.toggle_rank!(mpi, 0)
+            MT_GUI.toggle_rank!(mpi, 2)
             @test [v.rank for v in MT_GUI.route_targets(mpi)] == [0, 2]
             @test MT_GUI.key_input!(win, mpi.views[3], 0, "two-only", 0) === true
             mt_run_until(() -> occursin("two-only", mt_text(mpi.views[3])), win)
@@ -1410,7 +1593,7 @@ end
             MT_GUI.toggle_zoom_pane!(win, one)
             @test mpi.zoomed == 1
             @test mpi.props["zoomed"] == true
-            @test mpi.targets == Set(0:2)
+            @test isempty(mpi.selected)
             @test [v.rank for v in MT_GUI.route_targets(mpi)] == [1]
             @test [v.session.visible for v in mpi.views] == [false, true, false]
             @test [v.props["zoomHidden"] for v in mpi.views] == [true, false, true]
@@ -1473,41 +1656,195 @@ end
             mt_run_until(() -> all(occursin("resize 25 100", mt_text(v)) for v in mpi.views), win)
 
             MT_GUI.toggle_rank_pane!(win, mpi.views[3])
-            @test mpi.targets == Set([2])
+            @test mpi.selected == Set([2])
             MT_GUI.toggle_zoom_pane!(win, mpi.views[1])
-            @test mpi.selected == 2
-            @test mpi.targets == Set([2])
+            @test mpi.selected == Set([2])
             @test [v.rank for v in MT_GUI.route_targets(mpi)] == [0]
             @test [v.props["selected"] for v in mpi.views] == [false, false, true]
 
             # The Select button of the zoomed rank still changes the selection, which applies after the zoom.
             MT_GUI.toggle_rank_pane!(win, mpi.views[1])
-            @test mpi.selected == 0
-            @test mpi.targets == Set([0])
+            @test mpi.selected == Set([0, 2])
             @test [v.rank for v in MT_GUI.route_targets(mpi)] == [0]
             @test [v.props["dimmed"] for v in mpi.views] == [false, true, true]
+            @test [v.props["selected"] for v in mpi.views] == [true, false, true]
             MT_GUI.toggle_zoom_pane!(win, mpi.views[1])
-            @test [v.rank for v in MT_GUI.route_targets(mpi)] == [0]
-            @test [v.props["dimmed"] for v in mpi.views] == [false, true, true]
-            @test [v.props["selected"] for v in mpi.views] == [true, false, false]
+            @test [v.rank for v in MT_GUI.route_targets(mpi)] == [0, 2]
+            @test [v.props["dimmed"] for v in mpi.views] == [false, true, false]
 
-            # Selecting rank 2 and zooming it, then unzooming, leaves rank 2 as the only target.
-            MT_GUI.toggle_rank_pane!(win, mpi.views[3])
+            # Zooming a selected rank and unzooming it keeps the selection as it was.
             MT_GUI.toggle_zoom_pane!(win, mpi.views[3])
             @test mpi.zoomed == 2
             MT_GUI.toggle_zoom_pane!(win, mpi.views[3])
             @test mpi.zoomed === nothing
-            @test [v.rank for v in MT_GUI.route_targets(mpi)] == [2]
-            @test [v.props["dimmed"] for v in mpi.views] == [true, true, false]
-            @test MT_GUI.key_input!(win, mpi.views[1], 0, "selected-two", 0) === false
+            @test mpi.selected == Set([0, 2])
+            @test MT_GUI.key_input!(win, mpi.views[2], 0, "selected-two", 0) === false
             @test MT_GUI.key_input!(win, mpi.views[3], 0, "selected-two", 0) === true
             mt_run_until(() -> occursin("selected-two", mt_text(mpi.views[3])), win)
+            @test !occursin("selected-two", mt_text(mpi.views[2]))
             @test win.failure === nothing
         finally
             MT_GUI.shutdown!(win)
         end
     end
     @test mt_fake_processes_gone()
+end
+
+@testset "MPI tab: the Reset function clears the selection, and input reaches every rank again" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, 4; launch_options = MT_OPTIONS)
+        try
+            tab = MT_GUI.open_mpi_tab!(win)
+            mpi = tab.state
+            mt_run_until(() -> mpi.status !== :starting, win)
+            mt_size!(win)
+            mt_run_until(() -> all(occursin("resize 25 100", mt_text(v)) for v in mpi.views), win)
+
+            # With nothing selected, Reset does nothing and gives no error.
+            @test mpi.props["canReset"] == false
+            MT_GUI.reset_selection_tab!(win, tab.id)
+            @test isempty(mpi.selected)
+            @test mpi.props["canReset"] == false
+            @test mpi.props["routing"] == ""
+
+            # Several ranks selected: Reset clears all of them, and the dimming, highlights and bar follow.
+            MT_GUI.toggle_rank_pane!(win, mpi.views[2])
+            MT_GUI.toggle_rank_pane!(win, mpi.views[4])
+            @test mpi.props["canReset"] == true
+            @test mpi.props["routing"] == "Input goes to panes 1 and 3"
+            MT_GUI.reset_selection_tab!(win, tab.id)
+            @test isempty(mpi.selected)
+            @test mpi.props["canReset"] == false
+            @test mpi.props["routing"] == ""
+            @test [v.props["selected"] for v in mpi.views] == fill(false, 4)
+            @test [v.props["dimmed"] for v in mpi.views] == fill(false, 4)
+            @test [v.rank for v in MT_GUI.route_targets(mpi)] == [0, 1, 2, 3]
+
+            # Typing from any pane reaches every rank.
+            @test MT_GUI.key_input!(win, mpi.views[3], 0, "reset-all", 0) === true
+            mt_run_until(() -> mt_all_show(mpi.views, "reset-all"), win)
+
+            # One rank selected: Reset clears it too.
+            MT_GUI.toggle_rank_pane!(win, mpi.views[1])
+            @test mpi.props["routing"] == "Input goes to pane 0"
+            MT_GUI.reset_selection_tab!(win, tab.id)
+            @test isempty(mpi.selected)
+            @test mpi.props["routing"] == ""
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+    @test mt_fake_processes_gone()
+end
+
+@testset "MPI tab: Reset during a zoom ends the zoom and keeps the selection" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, 3; launch_options = MT_OPTIONS)
+        try
+            tab = MT_GUI.open_mpi_tab!(win)
+            mpi = tab.state
+            mt_run_until(() -> mpi.status !== :starting, win)
+            mt_size!(win)
+            mt_run_until(() -> all(occursin("resize 25 100", mt_text(v)) for v in mpi.views), win)
+
+            # Ranks 0 and 2 are selected, then rank 0 is zoomed. Reset ends the zoom, and the selection is as it was.
+            MT_GUI.toggle_rank_pane!(win, mpi.views[1])
+            MT_GUI.toggle_rank_pane!(win, mpi.views[3])
+            MT_GUI.toggle_zoom_pane!(win, mpi.views[1])
+            @test mpi.props["canReset"] == true
+            @test [v.props["zoomHidden"] for v in mpi.views] == [false, true, true]
+            MT_GUI.reset_selection_tab!(win, tab.id)
+            @test mpi.zoomed === nothing
+            @test mpi.selected == Set([0, 2])
+            @test [v.props["zoomHidden"] for v in mpi.views] == fill(false, 3)
+            @test [v.props["zoomed"] for v in mpi.views] == fill(false, 3)
+            @test [v.rank for v in MT_GUI.route_targets(mpi)] == [0, 2]
+            @test [v.props["dimmed"] for v in mpi.views] == [false, true, false]
+            @test [v.props["selected"] for v in mpi.views] == [true, false, true]
+            @test mpi.props["routing"] == "Input goes to panes 0 and 2"
+            @test mpi.props["canReset"] == true
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+    @test mt_fake_processes_gone()
+end
+
+@testset "MPI tab: a selection changed while zoomed is kept by Reset, which then unzooms" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, 3; launch_options = MT_OPTIONS)
+        try
+            tab = MT_GUI.open_mpi_tab!(win)
+            mpi = tab.state
+            mt_run_until(() -> mpi.status !== :starting, win)
+            mt_size!(win)
+            mt_run_until(() -> all(occursin("resize 25 100", mt_text(v)) for v in mpi.views), win)
+
+            MT_GUI.toggle_zoom_pane!(win, mpi.views[2])
+            MT_GUI.toggle_rank_pane!(win, mpi.views[1])
+            @test mpi.selected == Set([0])
+            MT_GUI.reset_selection_tab!(win, tab.id)
+            @test mpi.zoomed === nothing
+            @test mpi.selected == Set([0])
+            @test [v.rank for v in MT_GUI.route_targets(mpi)] == [0]
+            @test mpi.props["routing"] == "Input goes to pane 0"
+            # The second Reset clears the selection, and the zoom is already gone.
+            MT_GUI.reset_selection_tab!(win, tab.id)
+            @test isempty(mpi.selected)
+            @test mpi.zoomed === nothing
+            @test mpi.props["routing"] == ""
+            @test mpi.props["canReset"] == false
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+end
+
+@testset "MPI tab: Reset after a zoom with no selection ends the zoom, and then does nothing" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, 3; launch_options = MT_OPTIONS)
+        try
+            tab = MT_GUI.open_mpi_tab!(win)
+            mpi = tab.state
+            mt_run_until(() -> mpi.status !== :starting, win)
+            mt_size!(win)
+            mt_run_until(() -> all(occursin("resize 25 100", mt_text(v)) for v in mpi.views), win)
+
+            @test mpi.props["canReset"] == false
+            MT_GUI.toggle_zoom_pane!(win, mpi.views[3])
+            @test mpi.props["canReset"] == true
+            @test isempty(mpi.selected)
+            MT_GUI.reset_selection_tab!(win, tab.id)
+            @test mpi.zoomed === nothing
+            @test isempty(mpi.selected)
+            @test [v.props["zoomHidden"] for v in mpi.views] == fill(false, 3)
+            @test mpi.props["routing"] == ""
+            @test mpi.props["canReset"] == false
+            MT_GUI.reset_selection_tab!(win, tab.id)
+            @test mpi.zoomed === nothing
+            @test isempty(mpi.selected)
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+end
+
+@testset "MPI tab: the Reset function is an error for a REPL tab" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, 2; launch_options = MT_OPTIONS)
+        try
+            MT_GUI.new_tab!(win)
+            repl = win.tabs.tabs[1]
+            @test repl.kind === :repl
+            @test_throws "is not an MPI tab, so it has no selection to reset" MT_GUI.reset_selection_tab!(win, repl.id)
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
 end
 
 @testset "MPI tab: a zoom survives a tab switch, a kill and a restart" begin
@@ -1850,8 +2187,8 @@ end
 
             # Select rank 1 of the second tab. The first tab's selection is untouched, and it is not dimmed.
             MT_GUI.toggle_rank_pane!(win, b.views[2])
-            @test b.selected == 1
-            @test a.selected === nothing
+            @test b.selected == Set([1])
+            @test isempty(a.selected)
             @test [v.props["selected"] for v in b.views] == [false, true]
             @test [v.props["dimmed"] for v in b.views] == [true, false]
             @test [v.rank for v in MT_GUI.route_targets(b)] == [1]
@@ -1864,7 +2201,7 @@ end
             @test a.props["zoomed"] == false
             @test all(v.session.visible for v in a.views)
             @test all(v.props["zoomHidden"] == false for v in a.views)
-            @test b.selected == 1
+            @test b.selected == Set([1])
             @test b.zoomed === nothing
             @test [v.rank for v in MT_GUI.route_targets(b)] == [1]
 

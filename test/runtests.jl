@@ -14,6 +14,7 @@ using MPIEnsemble
     include("test_vtparse.jl")
     include("test_linelog.jl")
     include("test_output_compare.jl")
+    include("test_combined_stream.jl")
     include("test_panemodel.jl")
     include("test_selection.jl")
     include("test_tall_rows.jl")

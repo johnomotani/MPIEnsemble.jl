@@ -78,6 +78,19 @@ each rank. When there is no project, the ranks get no `JULIA_PROJECT`, and Julia
 rank's command overrides it, as usual. A project named explicitly that cannot be used, such as a directory with no
 `Project.toml`, stops the launch with an error before any rank starts.
 
+The MPI launcher that starts the ranks comes from the MPIPreferences of that same project, so a project set up with
+`MPIPreferences.use_system_binary(mpiexec = ...)` or `use_jll_binary` is used by `ensemble` as well, even though
+`ensemble` itself runs in its own environment. The preferences are read directly from the `[MPIPreferences]` table of
+the project's `JuliaLocalPreferences.toml`, or if there is none its `LocalPreferences.toml`, and from the
+`[preferences.MPIPreferences]` table of its `Project.toml`, with the file's keys replacing those of the Project.toml.
+The other environments of the load path that the ranks get (by default the global environment, such as `@v1.13`) are
+read in the same way and rank below the project. When none of them sets MPIPreferences, the launcher is the one given
+by MPIPreferences.jl in `ensemble`'s own environment (see MPI builds). A file that is not valid TOML, a value of the
+wrong type or an unusable `binary` stops the launch with an error that names the file. For `binary = "system"` the
+launcher is the `mpiexec` setting, which `use_system_binary` always writes to the file. A JLL binary is used only when
+it is the binary of `ensemble`'s own environment, because a JLL provides its `mpiexec` only then; any other JLL is an
+error that says so, and a system `mpiexec` works with any project.
+
 The exit status is 0 when the window is closed. An invalid argument prints a message and gives status 1
 without opening a window. Without a display (none of `DISPLAY`, `WAYLAND_DISPLAY` or `QT_QPA_PLATFORM` set,
 on Linux), the message says so and the status is 1.

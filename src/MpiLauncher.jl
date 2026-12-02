@@ -177,6 +177,9 @@ The MPI launcher for `binary`, which is the value of `MPIPreferences.binary`.
 For `"system"`, the launcher is the `mpiexec` preference. For a JLL binary, the launcher is the `mpiexec()` of
 that JLL, which is one of `JLL_BINARIES`. The JLL is a dependency of this package, so it is loaded from the
 package's own manifest, whatever the active project is. Any other value throws an error.
+
+This reads the MPIPreferences of the environment that loaded this package. `launch` uses the MPIPreferences of the
+ranks' project instead (see `project_mpiexec`), and this only when that project sets none.
 """
 function mpiexec_command(binary::AbstractString = MPIPreferences.binary)
     binary == "system" && return system_mpiexec()
@@ -631,6 +634,181 @@ function rank_project(flag, env_project, cwd::AbstractString)
     return selection.file
 end
 
+# The entries of `load_path`, the JULIA_LOAD_PATH of the ranks (`nothing` when they get none), as Julia splits them: an
+# empty entry between separators stands for the default load path, and an empty value is an empty load path.
+function load_path_entries(load_path::Union{Nothing, AbstractString})
+    default = ["@", "@v#.#", "@stdlib"]
+    load_path === nothing && return default
+    isempty(load_path) && return String[]
+    entries = String[]
+    for entry in split(load_path, LOAD_PATH_SEPARATOR; keepempty = true)
+        isempty(entry) ? append!(entries, default) : push!(entries, String(entry))
+    end
+    return entries
+end
+
+# The project file of a load path environment `path`, which is a directory with a project file or the file itself, or
+# `nothing`.
+function environment_project_file(path::AbstractString)
+    if isdir(path)
+        for name in Base.project_names
+            file = joinpath(path, name)
+            isfile(file) && return file
+        end
+        return nothing
+    end
+    return isfile(path) ? String(path) : nothing
+end
+
+# The project files of the load path of the ranks, in the order of the load path, for ranks that start in `cwd`. `project`
+# is their JULIA_PROJECT, which stands for the entry "@". Without one, "@" is the default environment, as in Julia. The
+# standard libraries have no preferences. Entries that name no project file are left out.
+function preference_projects(project::Union{Nothing, AbstractString}, load_path::Union{Nothing, AbstractString},
+        cwd::AbstractString)
+    files = String[]
+    for entry in load_path_entries(load_path)
+        file = if entry == "@"
+            project === nothing ? Base.load_path_expand("@v#.#") :
+                startswith(project, "@") ? Base.load_path_expand(project) : environment_project_file(project)
+        elseif entry == "@."
+            Base.current_project(cwd)
+        elseif entry == "@stdlib"
+            nothing
+        elseif startswith(entry, "@")
+            Base.load_path_expand(entry)
+        else
+            environment_project_file(abspath(cwd, expanduser(entry)))
+        end
+        file isa AbstractString && isfile(file) && push!(files, String(file))
+    end
+    return unique(files)
+end
+
+# The `[MPIPreferences]` table that the environment of `project_file` sets, as pairs of a key and the file that sets
+# it, in the order of Preferences.jl: the `[preferences.MPIPreferences]` table of the Project.toml, then the
+# JuliaLocalPreferences.toml next to it, or if there is none the LocalPreferences.toml.
+function environment_mpi_preferences(project_file::AbstractString)
+    sources = Pair{String, Dict{String, Any}}[]
+    function add_table!(file, path...)
+        data = try
+            TOML.parsefile(file)
+        catch err
+            throw(ArgumentError("the MPIPreferences of the ranks' project cannot be read: $file is not valid " *
+                "TOML: " * sprint(showerror, err)))
+        end
+        for key in (path..., "MPIPreferences")
+            data isa Dict || throw(ArgumentError("$file: the preferences must be a table, not a $(typeof(data))"))
+            haskey(data, key) || return nothing
+            data = data[key]
+        end
+        data isa Dict || throw(ArgumentError("$file: MPIPreferences must be a table, not a $(typeof(data))"))
+        push!(sources, file => Dict{String, Any}(data))
+        return nothing
+    end
+    add_table!(project_file, "preferences")
+    for name in Base.preferences_names
+        file = joinpath(dirname(project_file), name)
+        if isfile(file)
+            add_table!(file)
+            break
+        end
+    end
+    return sources
+end
+
+# Merges the tables in `sources`, which are in order from the lowest precedence to the highest, as Preferences.jl does:
+# a later table's keys replace the earlier ones, and the keys it lists in `__clear__` are removed first. Returns the
+# merged table and the file that set each of its keys.
+function merge_mpi_preferences(sources)
+    merged = Dict{String, Any}()
+    origin = Dict{String, String}()
+    for (file, table) in sources
+        clear = get(table, "__clear__", nothing)
+        if clear !== nothing
+            clear isa AbstractVector && all(k -> k isa AbstractString, clear) ||
+                throw(ArgumentError("$file: __clear__ in MPIPreferences must be a list of strings"))
+            for key in clear
+                delete!(merged, key)
+                delete!(origin, key)
+            end
+        end
+        for (key, value) in table
+            key == "__clear__" && continue
+            merged[key] = value
+            origin[key] = file
+        end
+    end
+    return merged, origin
+end
+
+# The launcher that the merged MPIPreferences table `prefs` selects, interpreted as MPIPreferences does when it loads:
+# `binary` defaults to the default binary of MPIPreferences, and the `mpiexec` of a system binary has no default
+# here, since `MPIPreferences.use_system_binary` stores its default "mpiexec" in the file.
+function mpiexec_from_table(prefs::Dict{String, Any}, origin::Dict{String, String})
+    from(key) = get(origin, key, "(unknown)")
+    format = get(prefs, "_format", "1.0")
+    ok = format isa AbstractString && (v = tryparse(VersionNumber, format); v !== nothing && v <= v"1.1")
+    ok || throw(ArgumentError("$(from("_format")): MPIPreferences _format is $(repr(format)), which is not " *
+        "supported (1.0 and 1.1 are)"))
+    binary = get(prefs, "binary", Sys.iswindows() ? "MicrosoftMPI_jll" : "MPICH_jll")
+    binary isa AbstractString || throw(ArgumentError("$(from("binary")): MPIPreferences binary must be a " *
+        "string, not a $(typeof(binary))"))
+    if binary == "system"
+        value = get(prefs, "mpiexec", nothing)
+        if value !== nothing && !(value isa AbstractString || value isa AbstractVector && all(w -> w isa AbstractString, value))
+            throw(ArgumentError("$(from("mpiexec")): MPIPreferences mpiexec must be a string or a list of " *
+                "strings, not a $(typeof(value))"))
+        end
+        try
+            return mpiexec_from_preference(value)
+        catch err
+            err isa ErrorException || rethrow()
+            throw(ArgumentError("$(from("binary")): MPIPreferences binary is \"system\", and " * err.msg))
+        end
+    end
+    binary in JLL_BINARIES || throw(ArgumentError("$(from("binary")): MPIPreferences binary is \"$binary\", " *
+        "which is neither \"system\" nor a JLL binary supported on Linux (" * join(JLL_BINARIES, ", ") * ")"))
+    binary == MPIPreferences.binary || throw(ArgumentError("$(from("binary")): MPIPreferences binary is " *
+        "\"$binary\", but a JLL provides its mpiexec only when the MPIPreferences of the process that loads " *
+        "MPIEnsemble name it, and this process has \"$(MPIPreferences.binary)\"; use a system binary, or set the " *
+        "same binary in the environment of MPIEnsemble"))
+    return jll_mpiexec(binary)
+end
+
+"""
+    project_mpiexec(project, load_path, cwd) -> Union{Cmd, Nothing}
+
+The MPI launcher that the MPIPreferences of the ranks' environment select, or `nothing` when no environment sets any.
+`project` is the JULIA_PROJECT of the ranks (see `rank_project`), `load_path` their JULIA_LOAD_PATH (see
+`rank_load_path`), each `nothing` when the ranks get none, and `cwd` is where they start.
+
+The preferences are read as Preferences.jl reads them for a Julia process with that project and load path, directly from
+the TOML files, since this process does not run in that environment. For each environment of the load path, the
+`[preferences.MPIPreferences]` table of its Project.toml is read, then the `[MPIPreferences]` table of the
+JuliaLocalPreferences.toml next to it, or if there is none of its LocalPreferences.toml. Later tables replace the keys of
+earlier ones, and the keys listed in `__clear__` are removed first. The environments are merged from the last entry of
+the load path to the first, so the project, which is the entry `@`, has the highest precedence. Not followed are the
+workspace of a project, and the requirement that an environment depends on MPIPreferences to have preferences for it.
+The depots of this process are used to find the named environments, such as `@v1.13`.
+
+The merged table is interpreted as MPIPreferences interprets it when it loads. `binary` defaults to `"MPICH_jll"`.
+For `"system"` the launcher is `mpiexec`, a command or a list of its words, which has no default here:
+`MPIPreferences.use_system_binary` stores its default `"mpiexec"` in the file. A JLL binary is accepted when it is the
+binary of the MPIPreferences loaded in this process, because a JLL provides its `mpiexec` only then (see
+`mpiexec_command`). Throws an `ArgumentError`, naming the file, for a file that is not valid TOML, a value of the
+wrong type, an unsupported `_format` or an unusable binary.
+"""
+function project_mpiexec(project::Union{Nothing, AbstractString}, load_path::Union{Nothing, AbstractString},
+        cwd::AbstractString)
+    sources = Pair{String, Dict{String, Any}}[]
+    for file in reverse(preference_projects(project, load_path, cwd))
+        append!(sources, environment_mpi_preferences(file))
+    end
+    prefs, origin = merge_mpi_preferences(sources)
+    isempty(prefs) && return nothing
+    return mpiexec_from_table(prefs, origin)
+end
+
 # The environment that the launcher and so the ranks inherit: the launcher's own environment if it has one,
 # otherwise this process's. JULIA_LOAD_PATH is set to `load_path`, or removed when `load_path` is `nothing`, and
 # JULIA_PROJECT is set to `project`, or removed when `project` is `nothing`.
@@ -651,13 +829,16 @@ function launcher_environment(launcher_env, load_path::Union{Nothing, AbstractSt
 end
 
 """
-    launch(nranks, rows, cols; launcher = mpiexec_command(), python = python_executable(),
+    launch(nranks, rows, cols; launcher = nothing, python = python_executable(),
         timeout = 60, wrapper = WRAPPER_SCRIPT, command = String[]) -> Job
 
 Start `nranks` wrappers under `launcher`, as `launcher -n nranks python wrapper [-- command...]`, and return once
 all of them have connected and been sent the initial terminal size of `rows` by `cols` characters.
 
-`launcher` is a command, such as `mpiexec_command()`. `python` is the path of a Python 3.11 or later
+`launcher` is a command, such as `mpiexec_command()`, which overrides the default. By default the launcher is the one
+that the MPIPreferences of the ranks' project select (see `project_mpiexec`), read from that project's
+LocalPreferences.toml and the other environments of the load path, and `mpiexec_command()` when none of them sets
+MPIPreferences. `python` is the path of a Python 3.11 or later
 interpreter, by default the one from Python_jll. The launcher, the wrappers and their child processes run in
 a new session, so that `shutdown!` can stop all of them. Each child process is `command`, which is a vector of
 arguments with the executable first, run as given. It is looked up on the PATH of this process, and receives
@@ -672,17 +853,22 @@ Throws an error, after stopping the launcher, if the launcher is not found, exit
 a wrapper sends a HELLO with the wrong number of ranks or an invalid rank, or the ranks do not all connect
 within `timeout` seconds. Also throws if `python` is not an executable or is older than 3.11, or if
 XDG_RUNTIME_DIR is unset or leads to a socket path of 100 bytes or more. Throws an `ArgumentError`, before anything
-is started, if the project given by `--project` or JULIA_PROJECT cannot be used (see `rank_project`).
+is started, if the project given by `--project` or JULIA_PROJECT cannot be used (see `rank_project`), or if its
+MPIPreferences cannot be used (see `project_mpiexec`).
 """
-function launch(nranks::Integer, rows::Integer, cols::Integer; launcher::Cmd = mpiexec_command(),
+function launch(nranks::Integer, rows::Integer, cols::Integer; launcher::Union{Cmd, Nothing} = nothing,
         python::AbstractString = python_executable(), timeout::Real = 60, wrapper::AbstractString = WRAPPER_SCRIPT,
         command::AbstractVector{<:AbstractString} = String[])
     nranks >= 1 || throw(ArgumentError("the number of ranks must be at least 1, got $nranks"))
     timeout > 0 || throw(ArgumentError("the timeout must be positive, got $timeout"))
     resize = resize_payload(rows, cols)
     python = check_python(python)
-    check_launcher(launcher)
     project = rank_project(project_flag(), get(ENV, "JULIA_PROJECT", nothing), pwd())
+    load_path = rank_load_path(get(ENV, "JULIA_LOAD_PATH", nothing), app_load_path_entries())
+    if launcher === nothing
+        launcher = something(project_mpiexec(project, load_path, pwd()), Some(mpiexec_command()))
+    end
+    check_launcher(launcher)
     setsid = Sys.which("setsid")
     setsid === nothing && error("setsid is not on PATH; it starts the MPI launcher in its own session")
     directory, socket_path = socket_directory()
@@ -697,7 +883,6 @@ function launch(nranks::Integer, rows::Integer, cols::Integer; launcher::Cmd = m
             push!(argv, "--")
             append!(argv, String.(command))
         end
-        load_path = rank_load_path(get(ENV, "JULIA_LOAD_PATH", nothing), app_load_path_entries())
         cmd = setenv(Cmd(argv), launcher_environment(launcher.env, load_path, project))
         cmd = addenv(cmd, environment...)
         process = run(pipeline(cmd; stdin = devnull); wait = false)

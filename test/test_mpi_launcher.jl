@@ -616,6 +616,117 @@ end
     end
 end
 
+@testset "project_mpiexec reads the MPIPreferences of the ranks' environment" begin
+    project_mpiexec = MPIEnsemble.MpiLauncher.project_mpiexec
+    own = MPIPreferences.binary
+    # "@" alone as the load path leaves out the default environments, which belong to the machine running the tests.
+    mktempdir() do root
+        function project(name, preferences; file = "LocalPreferences.toml", project_toml = "name = \"P\"\n")
+            dir = joinpath(root, name)
+            mkpath(dir)
+            write(joinpath(dir, "Project.toml"), project_toml)
+            preferences === nothing || write(joinpath(dir, file), preferences)
+            return dir
+        end
+        pfile(dir) = joinpath(dir, "Project.toml")
+
+        system = project("system", "[MPIPreferences]\nbinary = \"system\"\nmpiexec = \"/opt/mpi/bin/mpiexec\"\n")
+        @test project_mpiexec(pfile(system), "@", system) == Cmd(["/opt/mpi/bin/mpiexec"])
+        # The ranks' own load path, a project that is a directory, and the project found by "@." all work.
+        @test project_mpiexec(system, "@", root) == Cmd(["/opt/mpi/bin/mpiexec"])
+        @test project_mpiexec(nothing, "@.", system) == Cmd(["/opt/mpi/bin/mpiexec"])
+
+        # A list of words, as use_system_binary writes a Cmd.
+        words = project("words", "[MPIPreferences]\nbinary = \"system\"\nmpiexec = [\"srun\", \"--mpi=pmix\"]\n")
+        @test project_mpiexec(pfile(words), "@", words) == Cmd(["srun", "--mpi=pmix"])
+
+        # No table, no preferences file, and no project: the caller keeps its own launcher.
+        other = project("other", "[SomethingElse]\nkey = 1\n")
+        bare = project("bare", nothing)
+        @test project_mpiexec(pfile(other), "@", other) === nothing
+        @test project_mpiexec(pfile(bare), "@", bare) === nothing
+        @test project_mpiexec(nothing, "@stdlib", bare) === nothing
+        @test project_mpiexec(nothing, "@.", mkpath(joinpath(root, "outside"))) === nothing
+
+        # A preference in a project above the current directory.
+        nested = mkpath(joinpath(system, "run", "deeper"))
+        chosen = MPIEnsemble.MpiLauncher.rank_project(nothing, nothing, nested)
+        @test chosen == pfile(system)
+        @test project_mpiexec(chosen, "@", nested) == Cmd(["/opt/mpi/bin/mpiexec"])
+        @test project_mpiexec(nothing, "@.", nested) == Cmd(["/opt/mpi/bin/mpiexec"])
+
+        # JuliaLocalPreferences.toml is read instead of LocalPreferences.toml when both exist, and Project.toml's
+        # [preferences] is below them.
+        both = project("both", "[MPIPreferences]\nbinary = \"system\"\nmpiexec = \"local\"\n")
+        write(joinpath(both, "JuliaLocalPreferences.toml"), "[MPIPreferences]\nbinary = \"system\"\nmpiexec = \"julia-local\"\n")
+        @test project_mpiexec(pfile(both), "@", both) == Cmd(["julia-local"])
+        embedded = project("embedded", nothing; project_toml = "name = \"P\"\n[preferences.MPIPreferences]\n" *
+            "binary = \"system\"\nmpiexec = \"embedded\"\n")
+        @test project_mpiexec(pfile(embedded), "@", embedded) == Cmd(["embedded"])
+        write(joinpath(embedded, "LocalPreferences.toml"), "[MPIPreferences]\nmpiexec = \"overridden\"\n")
+        @test project_mpiexec(pfile(embedded), "@", embedded) == Cmd(["overridden"])
+
+        # Other environments of the load path are below the project, in the order of the load path.
+        low = project("low", "[MPIPreferences]\nbinary = \"system\"\nmpiexec = \"low\"\n")
+        sep = MPIEnsemble.MpiLauncher.LOAD_PATH_SEPARATOR
+        @test project_mpiexec(pfile(bare), join(["@", low], sep), bare) == Cmd(["low"])
+        @test project_mpiexec(pfile(system), join(["@", low], sep), bare) == Cmd(["/opt/mpi/bin/mpiexec"])
+        @test project_mpiexec(nothing, join([low, system], sep), root) == Cmd(["low"])
+        # A project that is not in the load path is not consulted.
+        @test project_mpiexec(pfile(system), low, root) == Cmd(["low"])
+        @test project_mpiexec(pfile(system), "@stdlib", root) === nothing
+        # __clear__ removes what the lower environments set.
+        clearing = project("clearing", "[MPIPreferences]\n__clear__ = [\"mpiexec\"]\n")
+        @test_throws "mpiexec preference is not set" project_mpiexec(pfile(clearing), join(["@", low], sep), root)
+
+        # JLL binaries use the mpiexec of the JLL, which is only available for the binary of this process.
+        if own in MPIEnsemble.MpiLauncher.JLL_BINARIES
+            mine = project("mine", "[MPIPreferences]\n_format = \"1.0\"\nbinary = \"$own\"\n")
+            if jll_artefact_installed(own, MPI_TAGS[own])
+                @test project_mpiexec(pfile(mine), "@", mine) == MPIEnsemble.MpiLauncher.mpiexec_command(own)
+            end
+            # No binary in a table that has other keys is the default binary of MPIPreferences.
+            default = project("default", "[MPIPreferences]\n_format = \"1.0\"\n")
+            if own == "MPICH_jll" && jll_artefact_installed(own, MPI_TAGS[own])
+                @test project_mpiexec(pfile(default), "@", default) == MPIEnsemble.MpiLauncher.mpiexec_command(own)
+            end
+        end
+        foreign_name = first(filter(!=(own), MPIEnsemble.MpiLauncher.JLL_BINARIES))
+        foreign = project("foreign", "[MPIPreferences]\nbinary = \"$foreign_name\"\n")
+        @test_throws "$(joinpath(foreign, "LocalPreferences.toml")): MPIPreferences binary is \"$foreign_name\"" project_mpiexec(
+            pfile(foreign), "@", foreign)
+        @test_throws "provides its mpiexec only when" project_mpiexec(pfile(foreign), "@", foreign)
+
+        # Unusable settings are errors that name the file.
+        unknown = project("unknown", "[MPIPreferences]\nbinary = \"MicrosoftMPI_jll\"\n")
+        @test_throws ArgumentError project_mpiexec(pfile(unknown), "@", unknown)
+        @test_throws "$(joinpath(unknown, "LocalPreferences.toml")): MPIPreferences binary is \"MicrosoftMPI_jll\", which is neither" project_mpiexec(
+            pfile(unknown), "@", unknown)
+        invalid = project("invalid", "[MPIPreferences\nbinary = \n")
+        @test_throws "$(joinpath(invalid, "LocalPreferences.toml")) is not valid TOML" project_mpiexec(pfile(invalid), "@", invalid)
+        badtype = project("badtype", "[MPIPreferences]\nbinary = 3\n")
+        @test_throws "MPIPreferences binary must be a string, not a Int64" project_mpiexec(pfile(badtype), "@", badtype)
+        badexec = project("badexec", "[MPIPreferences]\nbinary = \"system\"\nmpiexec = 3\n")
+        @test_throws "mpiexec must be a string or a list of strings" project_mpiexec(pfile(badexec), "@", badexec)
+        noexec = project("noexec", "[MPIPreferences]\nbinary = \"system\"\n")
+        @test_throws "binary is \"system\", and the mpiexec preference is not set" project_mpiexec(pfile(noexec), "@", noexec)
+        badtable = project("badtable", "MPIPreferences = 1\n")
+        @test_throws "MPIPreferences must be a table" project_mpiexec(pfile(badtable), "@", badtable)
+        badformat = project("badformat", "[MPIPreferences]\n_format = \"2.0\"\nbinary = \"system\"\nmpiexec = \"x\"\n")
+        @test_throws "_format is \"2.0\"" project_mpiexec(pfile(badformat), "@", badformat)
+        badclear = project("badclear", "[MPIPreferences]\n__clear__ = 3\n")
+        @test_throws "__clear__ in MPIPreferences must be a list of strings" project_mpiexec(pfile(badclear), "@", badclear)
+    end
+end
+
+@testset "load_path_entries splits a JULIA_LOAD_PATH as Julia does" begin
+    load_path_entries = MPIEnsemble.MpiLauncher.load_path_entries
+    sep = MPIEnsemble.MpiLauncher.LOAD_PATH_SEPARATOR
+    @test load_path_entries(nothing) == ["@", "@v#.#", "@stdlib"]
+    @test load_path_entries("") == String[]
+    @test load_path_entries("/a$(sep)$(sep)/b") == ["/a", "@", "@v#.#", "@stdlib", "/b"]
+end
+
 @testset "launcher_environment sets JULIA_PROJECT only for a chosen project" begin
     launcher_environment = MPIEnsemble.MpiLauncher.launcher_environment
     withenv("JULIA_PROJECT" => "/inherited/project") do
@@ -652,6 +763,57 @@ end
                 shutdown!(job)
             end
         end
+    end
+end
+
+# A launcher for the ranks' project: its LocalPreferences.toml names a copy of the fake mpiexec that leaves a marker.
+@testset "launch uses the mpiexec of the ranks' project" begin
+    mktempdir() do root
+        proj = joinpath(root, "proj")
+        mkpath(proj)
+        write(joinpath(proj, "Project.toml"), "name = \"Analysis\"\n")
+        marker = joinpath(root, "marker")
+        recorder = joinpath(root, "recording_mpiexec.sh")
+        write(recorder, "#!/bin/sh\nprintf '%s ' \"\$@\" > $(repr(marker))\nexec sh " *
+            "$(repr(joinpath(@__DIR__, "mpi", "fake_mpiexec.sh"))) \"\$@\"\n")
+        write(joinpath(proj, "LocalPreferences.toml"),
+            "[MPIPreferences]\nbinary = \"system\"\nmpiexec = [\"sh\", $(repr(recorder))]\n")
+        script = """
+            push!(LOAD_PATH, $(repr(pkgdir(MPIEnsemble))))
+            using MPIEnsemble.MpiLauncher
+            try
+                job = launch(1, 24, 80; timeout = 60, wrapper = $(repr(FAKE_WRAPPER)))
+                shutdown!(job)
+                print("LAUNCHED")
+            catch err
+                print("ERROR ", sprint(showerror, err))
+            end
+            """
+        run_launch(dir) = with_runtime() do
+            withenv("JULIA_LOAD_PATH" => nothing, "JULIA_PROJECT" => nothing, "FAKE_WRAPPER_MODE" => "echo") do
+                read(Cmd(`$(Base.julia_cmd()) --startup-file=no -e $script`; dir), String)
+            end
+        end
+        @test endswith(run_launch(proj), "LAUNCHED")
+        @test startswith(read(marker, String), "-n 1 ")
+
+        # An explicit launcher overrides the project's setting.
+        rm(marker)
+        with_runtime() do
+            withenv("FAKE_WRAPPER_MODE" => "echo") do
+                cd(proj) do
+                    job = launch(1, 24, 80; launcher = FAKE_LAUNCHER, timeout = 30, wrapper = FAKE_WRAPPER)
+                    shutdown!(job)
+                end
+            end
+        end
+        @test !isfile(marker)
+
+        # An unusable setting is an error before anything starts.
+        write(joinpath(proj, "LocalPreferences.toml"), "[MPIPreferences]\nbinary = \"NoSuchMPI\"\n")
+        out = run_launch(proj)
+        @test occursin("ERROR ArgumentError: $(joinpath(proj, "LocalPreferences.toml")): MPIPreferences binary is", out)
+        @test !isfile(marker)
     end
 end
 

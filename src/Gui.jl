@@ -80,7 +80,7 @@ end
 # `set_mode!`). `id` identifies the group for the window's calls, and is not reused in the tab. `ranks` are in increasing
 # order, and the first of them is the primary rank of the group. `rows` is the model of the group pane's rows. `view` is
 # the combined view that fills them, which exists while the tab has panes. `barriers` are the times of the input that
-# ends a line, as in `MpiTab`.
+# ends a line, as in `MpiTab`. `props` holds the properties that the group pane reads: `selected` and `zoomed`.
 mutable struct RankGroup
     const id::Int
     const title::String
@@ -88,6 +88,15 @@ mutable struct RankGroup
     const rows::Any
     view::Union{Nothing, CombinedPanes.CombinedView}
     const barriers::Vector{UInt64}
+    const props::QML.JuliaPropertyMap
+end
+
+function RankGroup(id::Int, title::String, ranks::Vector{Int})
+    props = QML.JuliaPropertyMap()
+    props["label"] = ""
+    props["selected"] = false
+    props["zoomed"] = false
+    return RankGroup(id, title, ranks, row_model(), nothing, UInt64[], props)
 end
 
 """
@@ -121,7 +130,10 @@ and the lines of the other ranks that differ from it. `combined` is its `Combine
 while the mode is combined and the ranks have panes, and `combined_rows` is the model of its rows, which QML shows.
 Both settings are kept while the other mode is in use. In the groups mode, no rank pane is shown: the rank groups
 (`groups`, in the order they were added, and `group_list`, the model that QML repeats) are shown instead, each as a
-group pane of the combined output of its ranks. Input is not routed to the group panes.
+group pane of the combined output of its ranks. Input goes to the ranks given by `group_route_ranks`. The group
+selection (`selected_groups`, the ids of the selected group panes) and the group zoom (`zoomed_group`, the id of
+the zoomed group pane, or `nothing`) are kept separately from the rank selection and zoom, and reset_selection!
+uses them in this mode.
 """
 mutable struct MpiTab
     const nranks::Int
@@ -150,6 +162,9 @@ mutable struct MpiTab
     const groups::Vector{RankGroup}
     const group_list::Any
     group_count::Int
+    # The ids of the group panes that are selected, and the id of the zoomed group pane, or `nothing`.
+    const selected_groups::Set{Int}
+    zoomed_group::Union{Nothing, Int}
 end
 
 # A model of the rows of a combined view or a group pane, with the role that QML reads.
@@ -177,12 +192,14 @@ function MpiTab(nranks::Int, command::Vector{String} = String[])
     props["combined"] = false
     props["combinedTitle"] = ""
     props["groupMode"] = false
+    props["groupZoomed"] = false
     group_list = QML.JuliaItemModel(RankGroup[], false)
     QML.addrole!(group_list, "groupId", g -> g.id)
-    QML.addrole!(group_list, "groupTitle", g -> g.title)
     QML.addrole!(group_list, "groupRows", g -> QML.QVariant(g.rows))
+    QML.addrole!(group_list, "groupProps", g -> QML.QVariant(g.props.propertymap))
     return MpiTab(nranks, command, TabView[], pane_model(), props, :starting, nothing, nothing, nothing, nothing,
-        Set{Int}(), nothing, nothing, nothing, :separate, 0, row_model(), nothing, UInt64[], RankGroup[], group_list, 0)
+        Set{Int}(), nothing, nothing, nothing, :separate, 0, row_model(), nothing, UInt64[], RankGroup[], group_list, 0,
+        Set{Int}(), nothing)
 end
 
 # The command of an MPI tab as the tab shows it. The default command is named as such.
@@ -565,6 +582,12 @@ function register_functions!(win::WindowState)
         () -> group_paste!(win, Int(id), Int(group_id), String(text)), win, false))
     QML.qmlfunction("removeRankGroup", (id, group_id) -> guarded(
         () -> remove_rank_group!(win, Int(id), Int(group_id)), win, nothing))
+    QML.qmlfunction("groupShortcutKey", (id, group_id, key, modifiers) -> guarded(
+        () -> group_shortcut_key!(win, Int(id), Int(group_id), key, modifiers), win, false))
+    QML.qmlfunction("toggleGroupSelection", (id, group_id) -> guarded(
+        () -> toggle_group_selection_tab!(win, Int(id), Int(group_id)), win, nothing))
+    QML.qmlfunction("toggleGroupZoom", (id, group_id) -> guarded(
+        () -> toggle_group_zoom_tab!(win, Int(id), Int(group_id)), win, nothing))
     QML.qmlfunction("rankSpecPreview", (id, text) -> guarded(
         () -> rank_spec_preview(win, Int(id), String(text)), win, "error:unexpected error"))
     QML.qmlfunction("openAppearance", () -> guarded(() -> appearance_dialog_open!(win), win, "unexpected error"))
@@ -1134,12 +1157,20 @@ function mpi_tab_of(win::WindowState, view::TabView)
     return nothing
 end
 
-# The rank panes that receive input from the focused rank pane of an MPI tab, in rank order: every pane in the
-# combined mode, else the zoomed
-# rank alone when one is zoomed, else the panes of the selected ranks, or every pane when no rank is selected.
-# A selected rank without a pane is an error.
+# The rank panes that receive input from the focused pane of an MPI tab, in rank order: every pane in the combined
+# mode, the panes of the ranks given by `group_route_ranks` in the groups mode, else the zoomed rank alone when one is
+# zoomed, else the panes of the selected ranks, or every pane when no rank is selected. A selected rank without a pane
+# is an error.
 function route_targets(mpi::MpiTab)
     mpi.mode === :combined && return copy(mpi.views)
+    if mpi.mode === :groups
+        ranks = group_route_ranks(mpi)
+        views = [v for v in mpi.views if v.rank in ranks]
+        # The panes are made when the job starts, so a tab without panes has none of the ranks.
+        (isempty(mpi.views) || length(views) == length(ranks)) ||
+            error("a rank of the group panes has no pane in this MPI tab")
+        return views
+    end
     if mpi.zoomed !== nothing
         views = [v for v in mpi.views if v.rank == mpi.zoomed]
         length(views) == 1 || error("zoomed rank $(mpi.zoomed) has no pane in this MPI tab")
@@ -1164,10 +1195,17 @@ function toggle_rank!(mpi::MpiTab, rank::Integer)
 end
 
 # The text of the bar that says which ranks receive input, when they are fewer than all: the zoomed rank, or
-# the selected ranks, or a note that the combined mode sends input to every pane. Empty when every rank receives
-# input otherwise.
+# the selected ranks, or a note that the combined mode sends input to every pane. In the groups mode the text names
+# the zoomed or selected group panes by their numbers. Empty when every rank receives input otherwise.
 function routing_text(mpi::MpiTab)
     mpi.mode === :combined && return "$(combined_title(mpi)): input goes to every pane"
+    if mpi.mode === :groups
+        mpi.zoomed_group !== nothing &&
+            return "Input goes to group pane $(group_number(mpi, mpi.zoomed_group)) only, while zoomed"
+        isempty(mpi.selected_groups) && return ""
+        numbers = string.(sort!([group_number(mpi, g.id) for g in mpi.groups if g.id in mpi.selected_groups]))
+        return "Input goes to group panes " * and_list(numbers)
+    end
     mpi.zoomed !== nothing && return "Input goes to pane $(mpi.zoomed) only, while zoomed"
     isempty(mpi.selected) && return ""
     labels = string.(sort!(collect(mpi.selected)))
@@ -1177,11 +1215,24 @@ function routing_text(mpi::MpiTab)
     return "Input goes to panes " * join(labels[1:(end - 1)], ", ") * " and " * labels[end]
 end
 
-# Reset an MPI tab, as the Reset button and the Reset shortcut do. While a rank is zoomed, the zoom ends and the
-# selection is left as it is, so that input goes to the selected ranks again. Otherwise the selection is cleared,
-# so that input goes to every rank. Clearing an empty selection does nothing.
+# The items of `items` in a sentence: "a", "a and b", or "a, b and c".
+function and_list(items::AbstractVector{<:AbstractString})
+    length(items) <= 1 && return join(items)
+    return join(items[1:(end - 1)], ", ") * " and " * items[end]
+end
+
+# Reset an MPI tab, as the Reset button and the Reset shortcut do. While a pane is zoomed, the zoom ends and the
+# selection is left as it is, so that input goes to the selected panes again. Otherwise the selection is cleared,
+# so that input goes to every rank, or in the groups mode to the ranks in every group pane. Clearing an empty
+# selection does nothing. In the groups mode only the group panes' zoom and selection are reset.
 function reset_selection!(win::WindowState, mpi::MpiTab)
-    if mpi.zoomed !== nothing
+    if mpi.mode === :groups
+        if mpi.zoomed_group !== nothing
+            mpi.zoomed_group = nothing
+        else
+            empty!(mpi.selected_groups)
+        end
+    elseif mpi.zoomed !== nothing
         mpi.zoomed = nothing
         show_selection!(win)
     else
@@ -1315,8 +1366,9 @@ function add_rank_group!(win::WindowState, id::Int, text::AbstractString)
         return err.msg
     end
     mpi.group_count += 1
-    group = RankGroup(mpi.group_count, "Ranks " * join(ranks, ", "), ranks, row_model(), nothing, UInt64[])
+    group = RankGroup(mpi.group_count, "Ranks " * join(ranks, ", "), ranks)
     push!(mpi.groups, group)
+    renumber_groups!(mpi)
     push!(mpi.group_list, group)
     set_mode!(win, mpi, :groups)
     return ""
@@ -1354,45 +1406,127 @@ end
 # The panes of the ranks of `group`, in increasing rank order.
 group_views(mpi::MpiTab, group::RankGroup) = [rank_view(mpi, r) for r in group.ranks]
 
-# Record that input that ends a line was sent to `group`, as `add_barrier!` does for the combined view of the tab.
-function add_group_barrier!(mpi::MpiTab, group::RankGroup)
-    group.view === nothing && return nothing
-    yield()
-    for view in group_views(mpi, group)
-        feed_rank!(view, typemax(Int))
+# The ranks that receive input in the groups mode, in increasing order, as in the separate mode: the ranks of the
+# zoomed group pane while one is zoomed, else the ranks of the selected group panes, else every rank.
+function group_route_ranks(mpi::MpiTab)
+    if mpi.zoomed_group !== nothing
+        group = find_group(mpi, mpi.zoomed_group)
+        group === nothing && error("zoomed group $(mpi.zoomed_group) is not a rank group of this MPI tab")
+        return copy(group.ranks)
     end
-    push!(group.barriers, CombinedPanes.barrier!(group.view))
+    if !isempty(mpi.selected_groups)
+        selected = [g for g in mpi.groups if g.id in mpi.selected_groups]
+        length(selected) == length(mpi.selected_groups) || error("a selected group is not a rank group of this MPI tab")
+        return sort(reduce(union, (g.ranks for g in selected)))
+    end
+    return collect(0:(mpi.nranks - 1))
+end
+
+# Send input in the groups mode through `send(view)`, for each rank pane that `route_targets` gives. Returns whether
+# `send` succeeded for at least one of them.
+function route_group_input!(send, mpi::MpiTab)
+    sent = false
+    for view in route_targets(mpi)
+        sent = send(view) || sent
+    end
+    return sent
+end
+
+# Record that input that ends a line was sent to the ranks `ranks`, as `add_barrier!` does for the combined view of the
+# tab. Each group that has one of them gets a barrier, and reads its ranks' output first.
+function add_group_barriers!(mpi::MpiTab, ranks::AbstractVector{<:Integer})
+    yield()
+    for group in mpi.groups
+        group.view === nothing && continue
+        any(r -> r in ranks, group.ranks) || continue
+        for view in group_views(mpi, group)
+            feed_rank!(view, typemax(Int))
+        end
+        push!(group.barriers, CombinedPanes.barrier!(group.view))
+    end
     return nothing
 end
 
-# Called from QML for each key press in the group pane `group_id` of the MPI tab `id`. The key goes to every rank of the
-# group, and the primary rank's result is returned, as for the combined pane (see `combined_key!`). A group that has been
-# removed takes no key.
+# Called from QML for each key press in the group pane `group_id` of the MPI tab `id`, which the pane sends unless it
+# is a shortcut (see `group_shortcut_key!`). The key goes to the ranks that `group_route_ranks` gives, whichever group
+# pane has the focus. Returns whether it was sent to a rank. A group that has been removed takes no key.
 function group_key!(win::WindowState, id::Int, group_id::Int, key, text, modifiers)
     mpi = mpi_state(win, id, "a rank group")
-    group = find_group(mpi, group_id)
-    group === nothing && return false
-    sent = false
-    for view in group_views(mpi, group)
-        ok = key_pressed!(view, key, text, modifiers)
-        view.rank == group.ranks[1] && (sent = ok)
-    end
-    sent && ends_line(key, text) && add_group_barrier!(mpi, group)
+    find_group(mpi, group_id) === nothing && return false
+    sent = route_group_input!(view -> key_pressed!(view, key, text, modifiers), mpi)
+    sent && ends_line(key, text) && add_group_barriers!(mpi, group_route_ranks(mpi))
     return sent
 end
 
 # Called from QML for each paste in the group pane `group_id` of the MPI tab `id` (see `group_key!`).
 function group_paste!(win::WindowState, id::Int, group_id::Int, text)
     mpi = mpi_state(win, id, "a rank group")
-    group = find_group(mpi, group_id)
-    group === nothing && return false
-    sent = false
-    for view in group_views(mpi, group)
-        ok = paste_text!(view, text)
-        view.rank == group.ranks[1] && (sent = ok)
-    end
-    sent && ends_line(0, text) && add_group_barrier!(mpi, group)
+    find_group(mpi, group_id) === nothing && return false
+    sent = route_group_input!(view -> paste_text!(view, text), mpi)
+    sent && ends_line(0, text) && add_group_barriers!(mpi, group_route_ranks(mpi))
     return sent
+end
+
+# Called from QML for each key press in the group pane `group_id` of the MPI tab `id`, before the pane sends it. The
+# Select, Zoom and Reset shortcuts and the pane-number entry work as they do for the rank panes (see `shortcut_key!`),
+# with the group numbers as the pane numbers. Returns whether the key was handled, so that no rank receives it. A
+# group that has been removed handles no key.
+function group_shortcut_key!(win::WindowState, id::Int, group_id::Int, key, modifiers)
+    mpi = mpi_state(win, id, "a rank group")
+    find_group(mpi, group_id) === nothing && return false
+    return shortcut_key!(win, mpi, key, modifiers)
+end
+
+# The number of the group `group_id` in the tab, which is its position among the groups, from 0.
+function group_number(mpi::MpiTab, group_id::Integer)
+    i = findfirst(g -> g.id == group_id, mpi.groups)
+    i === nothing && error("group $group_id is not a rank group of this MPI tab")
+    return i - 1
+end
+
+# Set the label that each group pane shows, "number: ranks", from the groups' positions. Called whenever the groups
+# change, so that the numbers run from 0 without gaps.
+function renumber_groups!(mpi::MpiTab)
+    for (i, group) in enumerate(mpi.groups)
+        label = "$(i - 1): $(group.title)"
+        label == group.props["label"] || (group.props["label"] = label)
+    end
+    return nothing
+end
+
+# Add the group `group_id` to the selection, or remove it when it is selected. Throws if the tab has no such group.
+function toggle_group_selection!(mpi::MpiTab, group_id::Integer)
+    find_group(mpi, group_id) === nothing && error("group $group_id is not a rank group of this MPI tab")
+    if Int(group_id) in mpi.selected_groups
+        delete!(mpi.selected_groups, Int(group_id))
+    else
+        push!(mpi.selected_groups, Int(group_id))
+    end
+    return nothing
+end
+
+# Zoom the group `group_id`, or unzoom it when it is zoomed. Zooming another group moves the zoom to it. Throws if the
+# tab has no such group.
+function toggle_group_zoom!(mpi::MpiTab, group_id::Integer)
+    find_group(mpi, group_id) === nothing && error("group $group_id is not a rank group of this MPI tab")
+    mpi.zoomed_group = mpi.zoomed_group == Int(group_id) ? nothing : Int(group_id)
+    return nothing
+end
+
+# Called from QML for the Select button of the group pane `group_id` of the MPI tab `id` (see `toggle_group_selection!`).
+function toggle_group_selection_tab!(win::WindowState, id::Int, group_id::Int)
+    mpi = mpi_state(win, id, "a rank group")
+    toggle_group_selection!(mpi, group_id)
+    sync_selection_props!(mpi)
+    return nothing
+end
+
+# Called from QML for the Zoom button of the group pane `group_id` of the MPI tab `id` (see `toggle_group_zoom!`).
+function toggle_group_zoom_tab!(win::WindowState, id::Int, group_id::Int)
+    mpi = mpi_state(win, id, "a rank group")
+    toggle_group_zoom!(mpi, group_id)
+    sync_selection_props!(mpi)
+    return nothing
 end
 
 # Remove the rank group `group_id` of the MPI tab `id`, with its group pane. When no group is left, the tab leaves the
@@ -1405,7 +1539,26 @@ function remove_rank_group!(win::WindowState, id::Int, group_id::Int)
     deleteat!(mpi.groups, i)
     QML.remove_rows!(mpi.group_list, i, 1)
     group.view = nothing
+    delete!(mpi.selected_groups, group.id)
+    mpi.zoomed_group == group.id && (mpi.zoomed_group = nothing)
+    renumber_groups!(mpi)
     isempty(mpi.groups) && set_mode!(win, mpi, :separate)
+    sync_selection_props!(mpi)
+    return nothing
+end
+
+# Take the live rows of each group pane from the lowest rank of its group that receives input (see `group_route_ranks`),
+# so that text typed for the tab shows in every group pane that holds a receiving rank, before its line ends. A group
+# with no receiving rank keeps its primary rank.
+function update_live_ranks!(mpi::MpiTab)
+    receiving = group_route_ranks(mpi)
+    for group in mpi.groups
+        view = group.view
+        view === nothing && continue
+        i = findfirst(r -> r in receiving, group.ranks)
+        rank = i === nothing ? group.ranks[1] : group.ranks[i]
+        CombinedPanes.set_live!(view, rank, rank_view(mpi, rank).session.pane)
+    end
     return nothing
 end
 
@@ -1414,6 +1567,7 @@ end
 function service_groups!(mpi::MpiTab)
     mpi.mode === :groups || return nothing
     update_groups!(mpi)
+    update_live_ranks!(mpi)
     for group in mpi.groups
         view = group.view
         view === nothing && continue
@@ -1573,9 +1727,21 @@ function sync_selection_props!(mpi::MpiTab)
         dimmed = !(view.rank in receivers)
         dimmed == view.props["dimmed"] || (view.props["dimmed"] = dimmed)
     end
+    for group in mpi.groups
+        selected = group.id in mpi.selected_groups
+        selected == group.props["selected"] || (group.props["selected"] = selected)
+        zoomed = group.id == mpi.zoomed_group
+        zoomed == group.props["zoomed"] || (group.props["zoomed"] = zoomed)
+    end
+    group_zoomed = mpi.zoomed_group !== nothing
+    group_zoomed == mpi.props["groupZoomed"] || (mpi.props["groupZoomed"] = group_zoomed)
     routing = routing_text(mpi)
     routing == mpi.props["routing"] || (mpi.props["routing"] = routing)
-    can_reset = !isempty(mpi.selected) || mpi.zoomed !== nothing
+    can_reset = if mpi.mode === :groups
+        !isempty(mpi.selected_groups) || mpi.zoomed_group !== nothing
+    else
+        !isempty(mpi.selected) || mpi.zoomed !== nothing
+    end
     can_reset == mpi.props["canReset"] || (mpi.props["canReset"] = can_reset)
     return nothing
 end
@@ -1608,10 +1774,35 @@ function entry_target(mpi::MpiTab, digits::AbstractString)
     return mpi.views[i]
 end
 
+# The group pane that Enter applies the entry of the groups mode to, or the message that says why there is none. Group
+# panes are numbered from 0, as their labels show.
+function group_entry_target(mpi::MpiTab, digits::AbstractString)
+    isempty(digits) && return "Type a pane number before Enter."
+    isempty(mpi.groups) && return "There are no group panes."
+    number = parse(Int, digits)
+    0 <= number < length(mpi.groups) ||
+        return "There is no group pane $number. The group panes are 0 to $(length(mpi.groups) - 1)."
+    return mpi.groups[number + 1]
+end
+
 # Apply the entry of `mpi` to its pane, with the Select or Zoom button's function for the entry's action, and leave
-# the entry mode. An entry that names no pane keeps the mode, and shows the reason.
+# the entry mode. An entry that names no pane keeps the mode, and shows the reason. In the groups mode the pane is a
+# group pane, named by its number.
 function apply_entry!(win::WindowState, mpi::MpiTab)
     entry = mpi.entry
+    if mpi.mode === :groups
+        target = group_entry_target(mpi, entry.digits)
+        if target isa String
+            mpi.entry_error = target
+        else
+            entry.action === :select ? toggle_group_selection!(mpi, target.id) : toggle_group_zoom!(mpi, target.id)
+            mpi.entry = nothing
+            mpi.entry_error = nothing
+            sync_selection_props!(mpi)
+        end
+        sync_entry_props!(mpi)
+        return nothing
+    end
     target = entry_target(mpi, entry.digits)
     if target isa String
         mpi.entry_error = target

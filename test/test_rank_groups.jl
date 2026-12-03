@@ -79,7 +79,7 @@ end
     @test mt_fake_processes_gone()
 end
 
-@testset "rank groups in a window: keys and pastes go to the ranks of the group, and a line ends a barrier" begin
+@testset "rank groups in a window: keys and pastes go to the ranks of the selected group panes, and a line ends a barrier" begin
     mt_with() do
         win = MT_GUI.WindowState("", nothing, 4; launch_options = MT_OPTIONS)
         try
@@ -90,7 +90,12 @@ end
             pair, single = mpi.groups
             mt_run_until(() -> all(length(v.session.log) >= 0 for v in mpi.views) && rg_settled(mpi), win)
 
-            # A key goes to both ranks of the pair, and not to the other ranks.
+            # Without a selection, a key goes to every rank, as in the separate mode.
+            @test MT_GUI.group_key!(win, tab_id, pair.id, 0, "all-key", 0) === true
+            mt_run_until(() -> all(occursin("all-key", mt_text(v)) for v in mpi.views), win)
+
+            # Selecting the pair sends a key to both of its ranks, and not to the other ranks.
+            MT_GUI.toggle_group_selection_tab!(win, tab_id, pair.id)
             @test MT_GUI.group_key!(win, tab_id, pair.id, 0, "pair-key", 0) === true
             mt_run_until(() -> occursin("pair-key", mt_text(mpi.views[1])) && occursin("pair-key", mt_text(mpi.views[3])),
                 win)
@@ -103,6 +108,9 @@ end
             @test length(pair.barriers) == 1
             @test length(single.barriers) == before_single
 
+            # Selecting the single group instead moves the input to rank 3.
+            MT_GUI.toggle_group_selection_tab!(win, tab_id, pair.id)
+            MT_GUI.toggle_group_selection_tab!(win, tab_id, single.id)
             @test MT_GUI.group_paste!(win, tab_id, single.id, "pasted-text") === true
             mt_run_until(() -> occursin("pasted-text", mt_text(mpi.views[4])), win)
             @test !occursin("pasted-text", mt_text(mpi.views[1]))
@@ -169,6 +177,129 @@ end
             mt_run_until(() -> rg_settled(mpi) && any(contains("after-restart-group"), rg_rows(group)), win)
             @test group.view.logs[1] === mpi.views[1].session.log
             @test group.view.logs[2] === mpi.views[3].session.log
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+    @test mt_fake_processes_gone()
+end
+
+# The ranks of the group panes of the tab `mpi`, as the test reads them: the rank `r` has the pane `r + 1`.
+rg_rank_text(mpi, r) = mt_text(mpi.views[r + 1])
+
+# Press `key` in the group pane `group_id` of the tab `tab_id`, as the pane does before it sends a key. Returns the
+# result of `group_shortcut_key!`.
+rg_press(win, tab_id, group_id, key, modifiers = 0) = MT_GUI.group_shortcut_key!(win, tab_id, group_id, key, modifiers)
+
+# Type the group number `number` and press Enter, after a Select or Zoom shortcut has started the entry.
+function rg_enter_number!(win, tab_id, group_id, number::Integer)
+    rg_press(win, tab_id, group_id, 0x30 + number) === true || error("digit $number was not handled")
+    return rg_press(win, tab_id, group_id, MPIEnsemble.KeyMap.KEY_RETURN)
+end
+
+@testset "rank groups in a window: input goes to the selected group panes, which are chosen by number" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, 4; launch_options = MT_OPTIONS)
+        try
+            mpi = cpw_start!(win)
+            tab_id = only(t.id for t in win.tabs.tabs if t.kind === :mpi)
+            for spec in ("0,2", "2,3", "0-2")
+                @test MT_GUI.add_rank_group!(win, tab_id, spec) == ""
+            end
+            first, second, third = mpi.groups
+            mt_run_until(() -> rg_settled(mpi), win)
+            routing() = mpi.props["routing"]
+            key_f1 = MPIEnsemble.KeyMap.KEY_F1
+            key_f2 = key_f1 + 1
+            key_f3 = key_f1 + 2
+
+            # Panes are numbered from 0 in the order they were added.
+            @test [g.props["label"] for g in mpi.groups] == ["0: Ranks 0, 2", "1: Ranks 2, 3", "2: Ranks 0, 1, 2"]
+
+            # Without a selection, a key goes to every rank, and the bar says nothing about it.
+            @test MT_GUI.group_key!(win, tab_id, first.id, 0, "all-key", 0) === true
+            mt_run_until(() -> all(occursin("all-key", mt_text(v)) for v in mpi.views), win)
+            @test routing() == ""
+
+            # Select shortcut, then the number 1 and Enter, selects the second group pane.
+            @test rg_press(win, tab_id, first.id, key_f1) === true
+            @test mpi.entry !== nothing
+            @test startswith(mpi.props["entry"], "Select pane: ")
+            @test rg_enter_number!(win, tab_id, first.id, 1) === true
+            @test mpi.entry === nothing
+            @test second.props["selected"] == true
+            @test routing() == "Input goes to group panes 1"
+
+            # Its ranks receive input, and no other rank does.
+            @test MT_GUI.group_key!(win, tab_id, third.id, 0, "selected-key", 0) === true
+            mt_run_until(() -> occursin("selected-key", mt_text(mpi.views[3])), win)
+            @test occursin("selected-key", mt_text(mpi.views[4]))
+            @test !any(occursin("selected-key", mt_text(mpi.views[r + 1])) for r in (0, 1))
+
+            # A number that is not a group pane is an error, which keeps the entry open until Escape.
+            @test rg_press(win, tab_id, first.id, key_f1) === true
+            @test rg_enter_number!(win, tab_id, first.id, 9) === true
+            @test mpi.entry !== nothing
+            @test mpi.entry_error == "There is no group pane 9. The group panes are 0 to 2."
+            @test rg_press(win, tab_id, first.id, MPIEnsemble.KeyMap.KEY_ESCAPE) === true
+            @test mpi.entry === nothing
+
+            # Zoom by number shows that group pane alone, and its ranks alone receive input. The selection is kept.
+            @test rg_press(win, tab_id, first.id, key_f2) === true
+            @test rg_press(win, tab_id, first.id, 0x32) === true
+            @test rg_press(win, tab_id, first.id, MPIEnsemble.KeyMap.KEY_RETURN) === true
+            @test mpi.props["groupZoomed"] == true
+            @test third.props["zoomed"] == true
+            @test routing() == "Input goes to group pane 2 only, while zoomed"
+            @test MT_GUI.group_key!(win, tab_id, second.id, 0, "zoom-key", 0) === true
+            mt_run_until(() -> occursin("zoom-key", mt_text(mpi.views[1])), win)
+            @test !occursin("zoom-key", mt_text(mpi.views[4]))
+            @test second.props["selected"] == true
+
+            # Reset ends the zoom first, and clears the selection on the next press.
+            @test rg_press(win, tab_id, first.id, key_f3) === true
+            @test mpi.zoomed_group === nothing
+            @test mpi.props["groupZoomed"] == false
+            @test !isempty(mpi.selected_groups)
+            @test rg_press(win, tab_id, first.id, key_f3) === true
+            @test isempty(mpi.selected_groups)
+            @test mpi.props["canReset"] == false
+            @test routing() == ""
+
+            # Keys other than the shortcuts and the entry's digits are not handled.
+            @test rg_press(win, tab_id, first.id, Int(0x61)) === false
+
+            # Removing the first pane renumbers the others from 0, and drops it from the selection and zoom.
+            MT_GUI.toggle_group_zoom_tab!(win, tab_id, first.id)
+            MT_GUI.remove_rank_group!(win, tab_id, first.id)
+            @test mpi.zoomed_group === nothing
+            @test [g.props["label"] for g in mpi.groups] == ["0: Ranks 2, 3", "1: Ranks 0, 1, 2"]
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+    @test mt_fake_processes_gone()
+end
+
+@testset "rank groups in a window: typed input shows in every group pane that holds the receiving rank" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, 4; launch_options = MT_OPTIONS)
+        try
+            mpi = cpw_start!(win)
+            tab_id = only(t.id for t in win.tabs.tabs if t.kind === :mpi)
+            for spec in ("0,2", "2,3", "0-2")
+                @test MT_GUI.add_rank_group!(win, tab_id, spec) == ""
+            end
+            mt_run_until(() -> rg_settled(mpi), win)
+
+            # Rank 2 is in every group pane, so text typed without a line end shows in each of them, before Enter.
+            @test MT_GUI.group_key!(win, tab_id, mpi.groups[1].id, 0, "typing", 0) === true
+            for group in mpi.groups
+                mt_run_until(() -> any(contains("typing"), rg_rows(group)), win)
+                @test any(contains("typing"), rg_rows(group))
+            end
             @test win.failure === nothing
         finally
             MT_GUI.shutdown!(win)

@@ -19,11 +19,14 @@ import jlqml
 // mode is combined (`mpiProps.combined`), every rank pane is hidden and a CombinedPane over `combinedModel` fills the
 // space of the grid; it takes the keyboard focus. In the groups mode (`mpiProps.groupMode`), the rank panes are hidden
 // and a GroupPane for each rank group in `groupModel` fills the grid instead; the first group pane takes the focus.
+// While a group pane is zoomed (`mpiProps.groupZoomed`), it fills the grid and the other group panes are hidden.
 //
 // The Select, Zoom and Reset shortcuts, and the pane-number entry that follows the first two, are handled by Julia
-// in the rank pane that has the focus (Pane.qml, `Julia.shortcutKey`; see Gui.jl). The entry's prompt is shown in the
-// bar above the grid. The Reset button (`Julia.resetSelection`) ends a zoom if one is active, and otherwise clears the
-// selection. It is enabled while a rank is selected or zoomed (`mpiProps.canReset`).
+// in the rank pane that has the focus (Pane.qml, `Julia.shortcutKey`; see Gui.jl). In the groups mode the same
+// shortcuts and entry name a group pane by its number (GroupPane.qml, `Julia.groupShortcutKey`).
+// The entry's prompt is shown in the bar above the grid. The Reset button (`Julia.resetSelection`) ends a zoom if one
+// is active, and otherwise clears the selection. It is enabled while a rank or group pane is selected or zoomed
+// (`mpiProps.canReset`).
 Item {
     id: mpiTab
 
@@ -47,14 +50,24 @@ Item {
             return
         }
         if (mpiTab.mpiProps.groupMode) {
-            var group = groupRepeater.itemAt(0)
-            if (group)
-                group.takeFocus()
+            var shown = firstShownGroup()
+            if (shown)
+                shown.takeFocus()
             return
         }
         var cell = mpiRepeater.itemAt(mpiTab.focusIndex)
         if (cell)
             cell.forceActiveFocus()
+    }
+
+    // The first group pane that is shown, or null when none is.
+    function firstShownGroup() {
+        for (var i = 0; i < groupRepeater.count; i++) {
+            var group = groupRepeater.itemAt(i)
+            if (group && group.visible)
+                return group
+        }
+        return null
     }
 
     // Gives the focus to the first rank pane that is shown. Called when the focused pane is hidden by a zoom, so that
@@ -65,9 +78,9 @@ Item {
             return
         }
         if (mpiTab.mpiProps.groupMode) {
-            var group = groupRepeater.itemAt(0)
-            if (group)
-                group.takeFocus()
+            var shown = firstShownGroup()
+            if (shown)
+                shown.takeFocus()
             return
         }
         for (var i = 0; i < mpiRepeater.count; i++) {
@@ -259,14 +272,15 @@ Item {
         }
     }
 
-    // In the groups mode, one GroupPane per rank group, in a grid of about square cells.
+    // In the groups mode, one GroupPane per rank group, in a grid of about square cells. While a group pane is zoomed,
+    // the grid has one column, and the other group panes are hidden.
     GridLayout {
         anchors.top: mpiBar.bottom
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         visible: mpiTab.visible && mpiTab.mpiProps.panes && mpiTab.groupMode
-        columns: Math.max(1, Math.ceil(Math.sqrt(groupRepeater.count)))
+        columns: mpiTab.mpiProps.groupZoomed ? 1 : Math.max(1, Math.ceil(Math.sqrt(groupRepeater.count)))
         rowSpacing: 8
         columnSpacing: 8
         uniformCellWidths: true
@@ -277,14 +291,13 @@ Item {
             model: mpiTab.groupModel
 
             delegate: GroupPane {
-                required property string groupTitle
                 required property var groupRows
 
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 tabId: mpiTab.tabId
-                title: groupTitle
                 rowModel: groupRows
+                visible: !mpiTab.mpiProps.groupZoomed || groupProps.zoomed
             }
         }
     }

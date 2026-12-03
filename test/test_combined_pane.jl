@@ -228,20 +228,20 @@ end
     @test s.view.nentries == 2
     @test length(CP.live_rows(s.view)) == 1
     # While the stream does not hold the tail of the primary, its screen rows are all live.
-    s.view.tail_in_stream = false
+    s.view.tails_in_stream[1] = false
     @test length(CP.live_rows(s.view)) == 3
     # An unread backlog withholds the tail until the log is read.
     s = cp_setup_rows(2, 2)
     cp_print!(s, 0, "a\r\nb\r\nc\r\nprompt", 1)
     @test CP.feed_logs!(s.view, 1) == 1
-    @test !s.view.tail_in_stream
+    @test !s.view.tails_in_stream[1]
     CP.publish!(s.view)
     @test cp_text(s.view.rows)[end] == "prompt"
     while CP.backlog(s.view) > 0
         CP.feed_logs!(s.view, 1)
     end
     CP.feed_logs!(s.view, 1)
-    @test s.view.tail_in_stream
+    @test s.view.tails_in_stream[1]
     CP.publish!(s.view)
     @test cp_text(s.view.rows) == ["a", "b", "c", "prompt"]
 end

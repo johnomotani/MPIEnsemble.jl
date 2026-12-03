@@ -37,6 +37,16 @@ const RANK_FRAME_BUFFER = 256
 # The JLL binaries of MPIPreferences that provide mpiexec on Linux. MicrosoftMPI_jll is Windows only.
 const JLL_BINARIES = ("MPICH_jll", "OpenMPI_jll", "MPItrampoline_jll", "MPIABI_jll")
 
+# LD_LIBRARY_PATH of this process when the package was loaded, or nothing when it was unset. Libraries that are
+# loaded later, such as the Qt JLLs of the GUI, prepend their directories to LD_LIBRARY_PATH, and a rank must not
+# load one of those libraries in place of the MPI library of its own environment.
+const STARTUP_LD_LIBRARY_PATH = Ref{Union{Nothing, String}}(nothing)
+
+function __init__()
+    STARTUP_LD_LIBRARY_PATH[] = get(ENV, "LD_LIBRARY_PATH", nothing)
+    return nothing
+end
+
 # errno values on Linux.
 const ESRCH = 3
 
@@ -810,12 +820,20 @@ function project_mpiexec(project::Union{Nothing, AbstractString}, load_path::Uni
 end
 
 # The environment that the launcher and so the ranks inherit: the launcher's own environment if it has one,
-# otherwise this process's. JULIA_LOAD_PATH is set to `load_path`, or removed when `load_path` is `nothing`, and
-# JULIA_PROJECT is set to `project`, or removed when `project` is `nothing`.
+# otherwise this process's, with LD_LIBRARY_PATH as it was when this package was loaded. JULIA_LOAD_PATH is set to
+# `load_path`, or removed when `load_path` is `nothing`, and JULIA_PROJECT is set to `project`, or removed when
+# `project` is `nothing`.
 function launcher_environment(launcher_env, load_path::Union{Nothing, AbstractString},
         project::Union{Nothing, AbstractString})
     env = if launcher_env === nothing
-        Dict{String, String}(ENV)
+        d = Dict{String, String}(ENV)
+        startup = STARTUP_LD_LIBRARY_PATH[]
+        if startup === nothing
+            delete!(d, "LD_LIBRARY_PATH")
+        else
+            d["LD_LIBRARY_PATH"] = startup
+        end
+        d
     else
         Dict{String, String}(let (key, value) = split(entry, "="; limit = 2)
             String(key) => String(value)

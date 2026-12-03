@@ -44,9 +44,54 @@ Controls.ApplicationWindow {
         id: settingsDialog
     }
 
+    // Asks for a rank group of the selected MPI tab, from the Mode menu (see RankGroupDialog.qml).
+    RankGroupDialog {
+        id: rankGroupDialog
+    }
+
     // Asks for the primary rank of the selected MPI tab, from the Mode menu (see PrimaryRankDialog.qml).
     PrimaryRankDialog {
         id: primaryRankDialog
+    }
+
+    // Names and saves the rank groups of the selected MPI tab as a group template, from the Mode menu (see
+    // SaveGroupTemplateDialog.qml).
+    SaveGroupTemplateDialog {
+        id: saveGroupTemplateDialog
+    }
+
+    // Says why a group template could not be selected, from the Mode menu.
+    Controls.Dialog {
+        id: templateErrorDialog
+
+        property string messageText: ""
+
+        parent: Controls.Overlay.overlay
+        anchors.centerIn: parent
+        width: 360
+        padding: 16
+        modal: true
+        title: "Select group template"
+        standardButtons: Controls.Dialog.Ok
+
+        // Return and Enter close the dialog, as its OK button does.
+        Shortcut {
+            sequences: ["Return", "Enter"]
+            enabled: templateErrorDialog.visible
+            onActivated: templateErrorDialog.accept()
+        }
+        background: Rectangle {
+            color: "#1f2335"
+            border.color: "#292e42"
+            radius: 4
+        }
+        contentItem: Text {
+            width: templateErrorDialog.availableWidth
+            text: templateErrorDialog.messageText
+            color: "#f7768e"
+            font.pixelSize: 13
+            wrapMode: Text.WordWrap
+        }
     }
 
     // Shows and edits the window's appearance, from the Settings menu (see AppearanceDialog.qml).
@@ -77,8 +122,9 @@ Controls.ApplicationWindow {
             launchDialog.open()
     }
 
-    // A menu in the dark palette.
+    // A menu in the dark palette. Its items, including the titles of its submenus, are MenuEntry items.
     component DarkMenu: Controls.Menu {
+        delegate: MenuEntry {}
         background: Rectangle {
             implicitWidth: 180
             color: "#1f2335"
@@ -86,7 +132,7 @@ Controls.ApplicationWindow {
         }
     }
 
-    // An item of a menu. `textColor` is dimmed for an item that is not available.
+    // An item of a menu. An item that is not available is drawn in a dimmer grey that stays readable.
     component MenuEntry: Controls.MenuItem {
         id: entry
         property color textColor: "#c0caf5"
@@ -96,7 +142,7 @@ Controls.ApplicationWindow {
             rightPadding: 12
             verticalAlignment: Text.AlignVCenter
             text: entry.text
-            color: entry.enabled ? entry.textColor : "#565f89"
+            color: entry.enabled ? entry.textColor : "#737aa2"
             font.pixelSize: 13
         }
         background: Rectangle {
@@ -183,6 +229,74 @@ Controls.ApplicationWindow {
                 text: "Primary rank (" + windowProps.primaryRank + ")..."
                 enabled: windowProps.modeEnabled
                 onTriggered: primaryRankDialog.open()
+            }
+            Controls.MenuSeparator {}
+            MenuEntry {
+                text: "Rank groups"
+                checkable: true
+                enabled: windowProps.modeEnabled
+                checked: windowProps.mode === "groups"
+                onTriggered: {
+                    Julia.setMode(win.selectedId, "groups")
+                    checked = Qt.binding(() => windowProps.mode === "groups")
+                }
+            }
+            MenuEntry {
+                text: "Add group pane..."
+                enabled: windowProps.modeEnabled
+                onTriggered: rankGroupDialog.open()
+            }
+            Controls.MenuSeparator {}
+            MenuEntry {
+                text: "Save group template..."
+                enabled: windowProps.modeEnabled && windowProps.hasGroups
+                onTriggered: saveGroupTemplateDialog.open()
+            }
+            // The submenus list the templates of the window, in the order they were saved. Each entry is added to and
+            // removed from its submenu as the model changes.
+            DarkMenu {
+                id: selectTemplateMenu
+
+                title: "Select group template"
+                enabled: windowProps.modeEnabled && windowProps.hasGroupTemplates
+
+                Instantiator {
+                    model: templateList
+
+                    MenuEntry {
+                        required property string templateName
+
+                        text: templateName
+                        onTriggered: {
+                            const error = Julia.selectGroupTemplate(win.selectedId, templateName)
+                            if (error !== "") {
+                                templateErrorDialog.messageText = error
+                                templateErrorDialog.open()
+                            }
+                        }
+                    }
+                    onObjectAdded: (index, object) => selectTemplateMenu.insertItem(index, object)
+                    onObjectRemoved: (index, object) => selectTemplateMenu.removeItem(object)
+                }
+            }
+            DarkMenu {
+                id: deleteTemplateMenu
+
+                title: "Delete group template"
+                enabled: windowProps.hasGroupTemplates
+
+                Instantiator {
+                    model: templateList
+
+                    MenuEntry {
+                        required property string templateName
+
+                        text: templateName
+                        onTriggered: Julia.deleteGroupTemplate(templateName)
+                    }
+                    onObjectAdded: (index, object) => deleteTemplateMenu.insertItem(index, object)
+                    onObjectRemoved: (index, object) => deleteTemplateMenu.removeItem(object)
+                }
             }
         }
         PlaceholderMenu { menuTitle: "Rearrange" }

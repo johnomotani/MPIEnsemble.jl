@@ -26,6 +26,8 @@ using MPIEnsemble
     include("test_rank_shortcuts.jl")
     include("test_mode.jl")
     include("test_combined_pane.jl")
+    include("test_rank_groups.jl")
+    include("test_group_templates.jl")
     include("test_rank_count.jl")
     include("test_launch_dialog.jl")
     include("test_rank_entry.jl")

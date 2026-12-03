@@ -39,6 +39,13 @@ Controls.Dialog {
             dialog.errorText = error
     }
 
+    // Return and Enter are OK, when OK is enabled, whichever control has the focus.
+    Shortcut {
+        sequences: ["Return", "Enter"]
+        enabled: dialog.visible && field.acceptableInput
+        onActivated: dialog.confirm()
+    }
+
     background: Rectangle {
         color: "#1f2335"
         border.color: "#292e42"
@@ -106,7 +113,6 @@ Controls.Dialog {
                 border.color: field.activeFocus ? "#7aa2f7" : "#292e42"
             }
             onTextEdited: dialog.errorText = ""
-            onAccepted: if (field.acceptableInput) dialog.confirm()
         }
 
         Text {

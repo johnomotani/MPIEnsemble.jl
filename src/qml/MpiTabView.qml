@@ -17,12 +17,16 @@ import jlqml
 // Restart MPI button starts it again in the same panes. While one rank is zoomed (`mpiProps.single`), the grid has
 // one column, so that the zoomed pane fills it, and the other rank panes are hidden (`zoomHidden`). While the tab's
 // mode is combined (`mpiProps.combined`), every rank pane is hidden and a CombinedPane over `combinedModel` fills the
-// space of the grid; it takes the keyboard focus.
+// space of the grid; it takes the keyboard focus. In the groups mode (`mpiProps.groupMode`), the rank panes are hidden
+// and a GroupPane for each rank group in `groupModel` fills the grid instead; the first group pane takes the focus.
+// While a group pane is zoomed (`mpiProps.groupZoomed`), it fills the grid and the other group panes are hidden.
 //
 // The Select, Zoom and Reset shortcuts, and the pane-number entry that follows the first two, are handled by Julia
-// in the rank pane that has the focus (Pane.qml, `Julia.shortcutKey`; see Gui.jl). The entry's prompt is shown in the
-// bar above the grid. The Reset button (`Julia.resetSelection`) ends a zoom if one is active, and otherwise clears the
-// selection. It is enabled while a rank is selected or zoomed (`mpiProps.canReset`).
+// in the rank pane that has the focus (Pane.qml, `Julia.shortcutKey`; see Gui.jl). In the groups mode the same
+// shortcuts and entry name a group pane by its number (GroupPane.qml, `Julia.groupShortcutKey`).
+// The entry's prompt is shown in the bar above the grid. The Reset button (`Julia.resetSelection`) ends a zoom if one
+// is active, and otherwise clears the selection. It is enabled while a rank or group pane is selected or zoomed
+// (`mpiProps.canReset`).
 Item {
     id: mpiTab
 
@@ -30,6 +34,7 @@ Item {
     required property var rankModel
     required property var mpiProps
     required property var combinedModel
+    required property var groupModel
     required property int selectedId
 
     visible: tabId === selectedId
@@ -44,9 +49,25 @@ Item {
             combinedPane.forceActiveFocus()
             return
         }
+        if (mpiTab.mpiProps.groupMode) {
+            var shown = firstShownGroup()
+            if (shown)
+                shown.takeFocus()
+            return
+        }
         var cell = mpiRepeater.itemAt(mpiTab.focusIndex)
         if (cell)
             cell.forceActiveFocus()
+    }
+
+    // The first group pane that is shown, or null when none is.
+    function firstShownGroup() {
+        for (var i = 0; i < groupRepeater.count; i++) {
+            var group = groupRepeater.itemAt(i)
+            if (group && group.visible)
+                return group
+        }
+        return null
     }
 
     // Gives the focus to the first rank pane that is shown. Called when the focused pane is hidden by a zoom, so that
@@ -54,6 +75,12 @@ Item {
     function focusShown() {
         if (mpiTab.mpiProps.combined) {
             combinedPane.forceActiveFocus()
+            return
+        }
+        if (mpiTab.mpiProps.groupMode) {
+            var shown = firstShownGroup()
+            if (shown)
+                shown.takeFocus()
             return
         }
         for (var i = 0; i < mpiRepeater.count; i++) {
@@ -70,6 +97,7 @@ Item {
 
     // The panes that the mode shows are visible only after the properties settle.
     readonly property bool combined: mpiProps.combined
+    readonly property bool groupMode: mpiProps.groupMode
     onCombinedChanged: Qt.callLater(mpiTab.focusCurrent)
 
     // Asks for confirmation before the job of this tab is killed. It is opened by the Kill MPI button.
@@ -213,7 +241,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        visible: mpiTab.mpiProps.panes && !mpiTab.mpiProps.combined
+        visible: mpiTab.mpiProps.panes && !mpiTab.mpiProps.combined && !mpiTab.groupMode
         columns: mpiTab.mpiProps.single ? 1 : mpiTab.mpiProps.columns
         rowSpacing: 8
         columnSpacing: 8
@@ -244,6 +272,36 @@ Item {
         }
     }
 
+    // In the groups mode, one GroupPane per rank group, in a grid of about square cells. While a group pane is zoomed,
+    // the grid has one column, and the other group panes are hidden.
+    GridLayout {
+        anchors.top: mpiBar.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        visible: mpiTab.visible && mpiTab.mpiProps.panes && mpiTab.groupMode
+        columns: mpiTab.mpiProps.groupZoomed ? 1 : Math.max(1, Math.ceil(Math.sqrt(groupRepeater.count)))
+        rowSpacing: 8
+        columnSpacing: 8
+        uniformCellWidths: true
+        uniformCellHeights: true
+
+        Repeater {
+            id: groupRepeater
+            model: mpiTab.groupModel
+
+            delegate: GroupPane {
+                required property var groupRows
+
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                tabId: mpiTab.tabId
+                rowModel: groupRows
+                visible: !mpiTab.mpiProps.groupZoomed || groupProps.zoomed
+            }
+        }
+    }
+
     CombinedPane {
         id: combinedPane
         anchors.top: mpiBar.bottom
@@ -254,5 +312,6 @@ Item {
         tabId: mpiTab.tabId
         rowModel: mpiTab.combinedModel
         title: mpiTab.mpiProps.combinedTitle
+        endText: mpiTab.mpiProps.combinedEndText
     }
 }

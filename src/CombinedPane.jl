@@ -13,7 +13,7 @@
 #
 # `feed_logs!` reads the new entries and the tails of the logs into the stream, at most a given number of
 # entries per call and shared fairly between the ranks. `publish!` brings the rows up to date with the stream
-# and the primary's live rows.
+# and the live rows of the live rank, which is the primary unless `set_live!` says otherwise.
 # Only the rows from the first change onwards are removed and added, through the callbacks of the view, so
 # that a model can announce exactly those. Rows before the first change are not rendered again.
 module CombinedPanes
@@ -24,7 +24,7 @@ using ..VTParse: cursor_line_start
 using ..PaneModel: Pane, entry_html, span_html, cells_html, shown_rows, cursor_position
 using ..TabSet: drain_fairly!
 
-export CombinedView, feed_logs!, publish!, barrier!, live_rows, entry_row, backlog
+export CombinedView, feed_logs!, publish!, barrier!, live_rows, entry_row, backlog, set_live!
 
 # The label of a differing line: dark text on amber, so that it cannot be taken for program output.
 const LABEL_CSS = "color:#1a1b26;background-color:#e0af68"
@@ -33,26 +33,29 @@ const LABEL_CSS = "color:#1a1b26;background-color:#e0af68"
     CombinedView(ranks, logs, primary, pane; rows = String[], remove_rows, push_row, barriers = [])
 
 The combined output of the ranks `ranks`, whose logs are `logs` (the same length, in the same order), with
-`primary` the primary rank and `pane` the primary rank's `Pane`, whose screen supplies the live rows. `rows`
-is the vector that holds the pane's rows, and it must be empty. The view changes it through
-`remove_rows(rows, from, count)`, which removes `count` rows from position `from`, and `push_row(rows, row)`,
+`primary` the primary rank and `pane` the primary rank's `Pane`, whose screen supplies the live rows until
+`set_live!` changes them. `rows` is the vector that holds the pane's rows, and it must be empty. The view changes it
+through `remove_rows(rows, from, count)`, which removes `count` rows from position `from`, and `push_row(rows, row)`,
 which appends one. By default they change `rows` directly; a caller that announces changes to a model passes
 functions that do so first. `barriers` are the times of earlier calls of `barrier!`, which a view made later keeps.
 """
 mutable struct CombinedView
     const primary::Int
+    # The rank whose screen supplies the live rows, and its pane.
+    live::Int
     const ranks::Vector{Int}
     const logs::Vector{RankLog}
     const fed::Vector{Int}
     # Version of each log (see `LineLog.read_from`) when its tail was last read, or 0.
     const versions::Vector{Int}
     const stream::CombinedStream
-    const pane::Pane
+    pane::Pane
     const rows::Vector{String}
     const remove_rows::Function
     const push_row::Function
-    # Whether the stream holds the primary's tail, so that its live rows start at the cursor's line.
-    tail_in_stream::Bool
+    # For each rank, whether the stream holds its tail. The live rows of the live rank start at the cursor's line
+    # when it does.
+    const tails_in_stream::Vector{Bool}
     # Number of rows of `rows` that are entries of the stream; the rest are live rows.
     nentries::Int
     # Lowest stream position changed since the last `publish!`, or `typemax(Int)`.
@@ -78,9 +81,23 @@ function CombinedView(ranks::AbstractVector{<:Integer}, logs::AbstractVector{Ran
     for b in barriers
         add_barrier!(stream, b)
     end
-    return CombinedView(Int(primary), rs, collect(RankLog, logs), zeros(Int, length(rs)),
-        zeros(Int, length(rs)), stream, pane, rows, remove_rows, push_row, false, 0,
+    return CombinedView(Int(primary), Int(primary), rs, collect(RankLog, logs), zeros(Int, length(rs)),
+        zeros(Int, length(rs)), stream, pane, rows, remove_rows, push_row, fill(false, length(rs)), 0,
         typemax(Int), 1)
+end
+
+"""
+    set_live!(view, rank, pane)
+
+Take the live rows from the screen of `rank`, which is shown in `pane`, instead of the screen of the rank that was live
+before. `rank` must be a rank of the view. The stream is not changed: each rank's tail is in it, or not, whichever rank
+is live.
+"""
+function set_live!(v::CombinedView, rank::Integer, pane::Pane)
+    rank in v.ranks || throw(ArgumentError("rank $rank is not one of the ranks $(v.ranks) of this view"))
+    v.live = Int(rank)
+    v.pane = pane
+    return nothing
 end
 
 """
@@ -109,7 +126,7 @@ function feed_logs!(v::CombinedView, budget::Integer)
         change = feed!(v.stream, v.ranks[i], r.entries; tail = caught_up ? r.tail : LogEntry[])
         v.fed[i] += n
         v.versions[i] = caught_up ? r.version : 0
-        v.ranks[i] == v.primary && (v.tail_in_stream = caught_up)
+        v.tails_in_stream[i] = caught_up
         version(v.stream) == before || (v.dirty = min(v.dirty, change.first_changed))
         total += n
         return n
@@ -154,15 +171,16 @@ end
 """
     live_rows(view) -> Vector{String}
 
-The rows of the primary rank's screen that the stream does not hold, with the cursor drawn: the line that
+The rows of the live rank's screen that the stream does not hold, with the cursor drawn: the line that
 holds the cursor, such as the prompt, and the rows below it. The complete lines above it are entries of the
-stream, but are live rows while the stream does not hold the primary's tail (see `feed_logs!`). The live rows of
-the other ranks are not part of the combined output.
+stream, but are live rows while the stream does not hold the live rank's tail (see `feed_logs!`). The live rows of
+the other ranks are not part of the view.
 """
 function live_rows(v::CombinedView)
     shown = shown_rows(v.pane)
     cursor = cursor_position(v.pane, shown)
-    first_live = v.tail_in_stream ? first_live_row(v.pane.term, shown) : 1
+    in_stream = v.tails_in_stream[findfirst(==(v.live), v.ranks)]
+    first_live = in_stream ? first_live_row(v.pane.term, shown) : 1
     return String[cells_html(item.cells; cursor_col = cursor !== nothing && cursor[1] == j ? cursor[2] : nothing)
         for (j, item) in enumerate(shown) if j >= first_live]
 end

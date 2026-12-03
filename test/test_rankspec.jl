@@ -1,4 +1,4 @@
-using MPIEnsemble.RankSpec: parse_launch_arguments, split_command, shell_join
+using MPIEnsemble.RankSpec: parse_launch_arguments, split_command, shell_join, parse_rank_spec
 
 @testset "parse_launch_arguments: the rank count" begin
     @test parse_launch_arguments(String[]) == (nothing, String[])
@@ -54,4 +54,44 @@ end
     @test shell_join(["julia", "-t2"]) == "julia -t2"
     command = ["/opt/julia bin/julia", "--project=a b", "x\"y", "it's", ""]
     @test split_command(shell_join(command)) == command
+end
+
+@testset "parse_rank_spec: single ranks and lists, in increasing order without repeats" begin
+    @test parse_rank_spec("0", 4) == [0]
+    @test parse_rank_spec("2", 4) == [2]
+    @test parse_rank_spec("0,2,3", 4) == [0, 2, 3]
+    @test parse_rank_spec("3,0,3", 4) == [0, 3]
+    @test parse_rank_spec(" 0 , 2 ", 4) == [0, 2]
+end
+
+@testset "parse_rank_spec: ranges include both ends" begin
+    @test parse_rank_spec("3-7", 8) == [3, 4, 5, 6, 7]
+    @test parse_rank_spec("2-2", 4) == [2]
+    @test parse_rank_spec("0-3", 4) == [0, 1, 2, 3]
+    @test parse_rank_spec("3 - 7", 8) == [3, 4, 5, 6, 7]
+    @test parse_rank_spec("0,2,5, 3-7", 8) == [0, 2, 3, 4, 5, 6, 7]
+end
+
+@testset "parse_rank_spec: >k is every rank above k" begin
+    @test parse_rank_spec(">0", 4) == [1, 2, 3]
+    @test parse_rank_spec(">2", 4) == [3]
+    @test parse_rank_spec(">0,0", 3) == [0, 1, 2]
+    @test parse_rank_spec("0, >2", 4) == [0, 3]
+    @test_throws "no rank matches" parse_rank_spec(">0", 1)
+end
+
+@testset "parse_rank_spec: an item outside the tab's ranks, or a malformed item, is an error" begin
+    @test_throws "enter ranks" parse_rank_spec("", 4)
+    @test_throws "enter ranks" parse_rank_spec("  ", 4)
+    @test_throws "4 in \"4\" is not a rank of this MPI tab: ranks are 0 to 3" parse_rank_spec("4", 4)
+    @test_throws "-1 in \"-1\" is not a rank of this MPI tab" parse_rank_spec("-1", 4)
+    @test_throws "7 in \"3-7\" is not a rank of this MPI tab: ranks are 0 to 3" parse_rank_spec("3-7", 4)
+    @test_throws "runs backwards" parse_rank_spec("7-3", 8)
+    @test_throws "empty item" parse_rank_spec("0,,2", 4)
+    @test_throws "empty item" parse_rank_spec("0,", 4)
+    @test_throws "\"abc\" in \"abc\" is not a whole number" parse_rank_spec("abc", 4)
+    @test_throws "is not a whole number" parse_rank_spec("1.5", 4)
+    @test_throws "is not a whole number" parse_rank_spec("2-", 4)
+    @test_throws "no rank matches \">3\"" parse_rank_spec(">3", 4)
+    @test_throws "9 in \">9\" is not a rank" parse_rank_spec(">9", 4)
 end

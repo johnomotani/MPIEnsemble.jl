@@ -1,7 +1,8 @@
 """
     Settings
 
-Keyboard shortcuts and appearance settings of the window, and the files that store them. There are two layers. The
+Keyboard shortcuts, appearance settings and rank group templates of the window, and the files that store them. There are
+two layers. The
 global layer is the TOML file `mpiensemble.toml` in the config directory of the first depot, which applies to every
 instance of MPIEnsemble. The local layer is the file `LocalPreferences.toml` in the directory of the local project (see
 `select_local_project`), in its `[MPIEnsemble]` table. A local value overrides the global one. A setting's value is the
@@ -20,7 +21,8 @@ import ..KeyMap: KEY_ESCAPE, KEY_F1, KEY_TAB, KEY_BACKTAB, KEY_BACKSPACE, KEY_RE
 export capture_shortcut, shortcut_action, Locations, LocalProject, ShortcutState, SettingsError, default_global_file,
     select_local_project, project_flag, parse_shortcut, load_shortcuts, apply_shortcuts, local_unavailable_reason,
     local_preferences_file, source_label, default_shortcuts, SettingState, AppearanceState, WindowSize,
-    default_appearance, load_appearance, apply_appearance
+    default_appearance, load_appearance, apply_appearance, GroupTemplateState, load_group_templates,
+    save_group_template, delete_group_template
 
 # The name of the package. Its table in LocalPreferences.toml is `[MPIEnsemble]`.
 const PACKAGE_NAME = "MPIEnsemble"
@@ -48,6 +50,12 @@ const APPEARANCE_LOCAL_KEYS = (maximise = APPEARANCE_LOCAL_PREFIX * "maximise_wi
 # pixels with that font (see `Main.qml`).
 const APPEARANCE_DEFAULT_MAXIMISE = true
 const APPEARANCE_DEFAULT_SIZE = (width = 123, height = 33)
+
+# The group templates. The global file holds them in the table `group_templates`, and the local file in the key
+# `group_templates` of the package's table. Each template is a key with its rank group specifications as an array of
+# strings. A template stored locally overrides a global template of the same name.
+const GROUP_TEMPLATE_GLOBAL_TABLE = "group_templates"
+const GROUP_TEMPLATE_LOCAL_KEY = "group_templates"
 
 # The modifiers, in the order of a canonical shortcut, and the names that the shortcut text accepts for them.
 const MODIFIERS = ("Ctrl", "Alt", "Shift", "Meta")
@@ -720,6 +728,148 @@ function apply_appearance(locations::Locations; maximise::Bool, maximise_local::
     isempty(global_updates) || write_global(locations.global_file, APPEARANCE_GLOBAL_TABLE, global_updates)
     isempty(local_updates) || write_local(locations.project, local_updates)
     return load_appearance(locations)
+end
+
+"""
+    GroupTemplateState
+
+A group template stored in a settings file. `name` is its name, `specs` are the rank specifications of its groups, and
+`source` is `:local` when the local project stores it, else `:global`.
+"""
+struct GroupTemplateState
+    name::String
+    specs::Vector{String}
+    source::Symbol
+end
+
+# The templates of a table of a settings file, as a dictionary from name to specifications. `location` names the table
+# in the errors. A template must be a non-empty array of strings.
+function checked_group_templates(table, location::AbstractString)
+    table isa AbstractDict || throw(SettingsError("$location must be a table"))
+    templates = Dict{String, Vector{String}}()
+    for name in sort!(collect(keys(table)))
+        value = table[name]
+        value isa AbstractVector && all(s -> s isa AbstractString, value) ||
+            throw(SettingsError("$location: group template $(repr(name)) must be an array of rank specifications"))
+        isempty(value) && throw(SettingsError("$location: group template $(repr(name)) has no rank specifications"))
+        templates[name] = String.(value)
+    end
+    return templates
+end
+
+# The group templates of the global file. A file that does not exist, or has no such table, holds none.
+function read_group_templates_global(path::AbstractString)
+    isfile(path) || return Dict{String, Vector{String}}()
+    table = get(read_toml(path), GROUP_TEMPLATE_GLOBAL_TABLE, nothing)
+    table === nothing && return Dict{String, Vector{String}}()
+    return checked_group_templates(table, "$path: table $GROUP_TEMPLATE_GLOBAL_TABLE")
+end
+
+# The group templates of the local project's LocalPreferences.toml. A project without a local file holds none.
+function read_group_templates_local(project::LocalProject)
+    project.file === nothing && return Dict{String, Vector{String}}()
+    file = local_preferences_file(project.file)
+    isfile(file) || return Dict{String, Vector{String}}()
+    package = get(read_toml(file), PACKAGE_NAME, nothing)
+    package === nothing && return Dict{String, Vector{String}}()
+    package isa AbstractDict || throw(SettingsError("$file: \"$PACKAGE_NAME\" must be a table"))
+    table = get(package, GROUP_TEMPLATE_LOCAL_KEY, nothing)
+    table === nothing && return Dict{String, Vector{String}}()
+    return checked_group_templates(table, "$file: key $PACKAGE_NAME.$GROUP_TEMPLATE_LOCAL_KEY")
+end
+
+# Replace the group templates of the global file with `templates`, and keep everything else in it. The table is removed
+# when `templates` is empty, and so is the file when nothing is left in it.
+function write_group_templates_global(path::AbstractString, templates::AbstractDict)
+    data = isfile(path) ? read_toml(path) : Dict{String, Any}()
+    if isempty(templates)
+        delete!(data, GROUP_TEMPLATE_GLOBAL_TABLE)
+    else
+        data[GROUP_TEMPLATE_GLOBAL_TABLE] = Dict{String, Any}(n => s for (n, s) in templates)
+    end
+    isempty(data) ? rm(path; force = true) : write_toml_atomic(path, data)
+    return nothing
+end
+
+# Replace the local group templates of `project` with `templates`.
+function write_group_templates_local(project::LocalProject, templates::AbstractDict)
+    value = isempty(templates) ? nothing : Dict{String, Any}(n => s for (n, s) in templates)
+    write_local(project, Dict{String, Any}(GROUP_TEMPLATE_LOCAL_KEY => value))
+    return nothing
+end
+
+"""
+    load_group_templates(locations) -> Vector{GroupTemplateState}
+
+The group templates of both layers, sorted by name. A name that the local project stores takes the local
+specifications, and has source `:local`. Throws `SettingsError` if a file cannot be read or a template is not valid.
+"""
+function load_group_templates(locations::Locations)
+    global_values = read_group_templates_global(locations.global_file)
+    local_values = read_group_templates_local(locations.project)
+    states = GroupTemplateState[]
+    for name in sort!(collect(union(keys(global_values), keys(local_values))))
+        if haskey(local_values, name)
+            push!(states, GroupTemplateState(name, local_values[name], :local))
+        else
+            push!(states, GroupTemplateState(name, global_values[name], :global))
+        end
+    end
+    return states
+end
+
+"""
+    save_group_template(locations, name, specs; local_layer) -> Vector{GroupTemplateState}
+
+Store the group template `name` with the rank specifications `specs`: in the local project when `local_layer` is true,
+else in the global file. `name` is stripped of white space. Throws `ArgumentError`, with a message for the user, when the
+name is empty, a template of that name already exists in either layer, `specs` is empty, or a local template is wanted
+but there is no local project (see `local_unavailable_reason`). Nothing is written in those cases. Returns the templates
+afterwards, as `load_group_templates` does.
+"""
+function save_group_template(locations::Locations, name::AbstractString, specs::AbstractVector{<:AbstractString};
+        local_layer::Bool)
+    name = String(strip(name))
+    isempty(name) && throw(ArgumentError("enter a name for the group template"))
+    isempty(specs) && throw(ArgumentError("the group template has no rank groups"))
+    any(t -> t.name == name, load_group_templates(locations)) &&
+        throw(ArgumentError("a group template named \"$name\" already exists"))
+    if local_layer
+        reason = local_unavailable_reason(locations.project)
+        reason === nothing || throw(ArgumentError("the template cannot be stored for this project: $reason"))
+        templates = read_group_templates_local(locations.project)
+        templates[name] = String.(specs)
+        write_group_templates_local(locations.project, templates)
+    else
+        templates = read_group_templates_global(locations.global_file)
+        templates[name] = String.(specs)
+        write_group_templates_global(locations.global_file, templates)
+    end
+    return load_group_templates(locations)
+end
+
+"""
+    delete_group_template(locations, name) -> Vector{GroupTemplateState}
+
+Remove the group template `name` from every layer that stores it. Throws `ArgumentError`, with a message for the user,
+when no layer stores a template of that name. Returns the templates afterwards, as `load_group_templates` does.
+"""
+function delete_group_template(locations::Locations, name::AbstractString)
+    name = String(name)
+    global_values = read_group_templates_global(locations.global_file)
+    local_values = read_group_templates_local(locations.project)
+    in_global = haskey(global_values, name)
+    in_local = haskey(local_values, name)
+    in_global || in_local || throw(ArgumentError("there is no group template named \"$name\""))
+    if in_global
+        delete!(global_values, name)
+        write_group_templates_global(locations.global_file, global_values)
+    end
+    if in_local
+        delete!(local_values, name)
+        write_group_templates_local(locations.project, local_values)
+    end
+    return load_group_templates(locations)
 end
 
 end # module Settings

@@ -16,7 +16,8 @@ import jlqml
 // The pane holds keyboard focus when its owner gives it. Each key press goes to Julia, which sends it to every rank;
 // the event is accepted only when Julia reports that it sent something. Ctrl+Shift+V reads the clipboard through
 // `pasteBuffer`, a hidden TextEdit, and sends the text. The pane has no selection, Select box or Zoom button: the
-// rows belong to no single rank.
+// rows belong to no single rank. While one of the ranks has ended, a banner at the bottom of the output says how
+// they ended (`endText`, which Gui.jl sets).
 Rectangle {
     id: pane
     color: "#24283b"
@@ -27,6 +28,7 @@ Rectangle {
     required property int tabId
     required property var rowModel
     required property string title
+    required property string endText
 
     readonly property real cellW: metrics.advanceWidth / 10
     readonly property real cellH: Math.ceil(metrics.height)
@@ -113,6 +115,13 @@ Rectangle {
         model: rowModel
         boundsBehavior: Flickable.StopAtBounds
         property bool syncing: false
+
+        // Below the last row, space for the banner, which covers the bottom of the view. It is part of the scrollable
+        // content, so the view's height, and so the terminal size, does not change.
+        footer: Item {
+            width: view.width
+            height: endBanner.visible ? endBanner.height + endBanner.anchors.margins : 0
+        }
 
         onWidthChanged: pane.reportSize()
         onHeightChanged: pane.reportSize()
@@ -212,6 +221,31 @@ Rectangle {
             }
 
             onReleased: dragging = false
+        }
+    }
+
+    // Shown while one of the ranks has ended. It lies over the bottom of the output, which stays scrollable beneath it.
+    Rectangle {
+        id: endBanner
+        visible: pane.endText !== ""
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: 8
+        height: bannerText.implicitHeight + 16
+        radius: 4
+        color: "#292e42"
+        border.color: "#e0af68"
+        border.width: 1
+
+        Text {
+            id: bannerText
+            anchors.fill: parent
+            anchors.margins: 8
+            text: pane.endText
+            wrapMode: Text.WordWrap
+            color: "#c0caf5"
+            font.pixelSize: 13
         }
     }
 

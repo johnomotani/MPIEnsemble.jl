@@ -4,7 +4,7 @@ import jlqml
 
 // Modal dialog that asks for confirmation before the MPI job of an MPI tab is killed. Kill passes the tab's
 // id to Julia (Julia.killMpi). Cancel, or Escape, passes nothing, so the job keeps running. Main.qml opens it
-// from the Kill MPI button.
+// from the Kill MPI button. Return or Enter is Kill, as the button is.
 Controls.Dialog {
     id: dialog
 
@@ -20,6 +20,13 @@ Controls.Dialog {
     title: "Kill MPI"
 
     onAccepted: Julia.killMpi(dialog.tabId)
+
+    // Return and Enter accept the dialog, whichever control has the focus.
+    Shortcut {
+        sequences: ["Return", "Enter"]
+        enabled: dialog.visible
+        onActivated: dialog.accept()
+    }
 
     background: Rectangle {
         color: "#1f2335"

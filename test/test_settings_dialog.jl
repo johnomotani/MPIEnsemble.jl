@@ -23,9 +23,16 @@ function sd_locations(; with_project::Bool = true)
     return MPIEnsemble.Settings.Locations(global_file = global_file, project = chosen), root
 end
 
-sd_drafts(select, zoom, reset; reset_layout = "F4", local_flags = (false, false, false, false)) =
-    Dict{Symbol, Tuple{String, Bool}}(:select => (select, local_flags[1]), :zoom => (zoom, local_flags[2]),
+# The rows that the Shortcuts dialog sends: one line for each action, as its name, text and box, separated by tabs.
+# The four pane actions are given, and each window action is at its default and not stored for this project.
+function sd_drafts(select, zoom, reset; reset_layout = "F4", local_flags = (false, false, false, false))
+    drafts = Dict{Symbol, Tuple{String, Bool}}(:select => (select, local_flags[1]), :zoom => (zoom, local_flags[2]),
         :reset => (reset, local_flags[3]), :reset_layout => (reset_layout, get(local_flags, 4, false)))
+    for a in MPIEnsemble.Settings.WINDOW_ACTIONS
+        drafts[a] = (MPIEnsemble.Settings.DEFAULTS[a], false)
+    end
+    return join(["$a\t$text\t$(stored ? "true" : "false")" for (a, (text, stored)) in drafts], "\n")
+end
 
 # The exception that `f` throws, or `nothing` if it returns.
 function sd_thrown(f)
@@ -171,12 +178,14 @@ end
 @testset "appearance dialog: OK stores the global size, and an invalid size is refused with nothing stored" begin
     locations, root = sd_locations()
     win = SD_GUI.WindowState("", nothing, nothing; locations)
-    @test SD_GUI.appearance_dialog_apply!(win, false, false, "100", "30", false) == ""
+    @test SD_GUI.appearance_dialog_apply!(win, false, false, "100", "30", false, "separate", false, "13", false,
+        "13") == ""
     @test win.props["maximiseWindow"] == false
     @test win.props["windowWidth"] == 100
     @test win.props["windowHeight"] == 30
     @test win.props["sizeSource"] == "global file"
-    @test SD_GUI.appearance_dialog_apply!(win, false, false, "0", "30", false) ==
+    @test SD_GUI.appearance_dialog_apply!(win, false, false, "0", "30", false, "separate", false, "13", false,
+        "13") ==
           "Default window width must be a whole number of characters, at least 1; got \"0\""
     @test win.props["windowWidth"] == 100
     @test SD_GUI.appearance_dialog_open!(win) == ""
@@ -186,9 +195,54 @@ end
 @testset "appearance dialog: a ticked box stores this project's size, which the window then shows" begin
     locations, root = sd_locations()
     win = SD_GUI.WindowState("", nothing, nothing; locations)
-    @test SD_GUI.appearance_dialog_apply!(win, true, false, "90", "20", true) == ""
+    @test SD_GUI.appearance_dialog_apply!(win, true, false, "90", "20", true, "separate", false, "13", false,
+        "13") == ""
     @test win.props["sizeLocal"] == true
     @test win.props["sizeSource"] == "this project"
     @test win.props["windowWidth"] == 90
     @test win.props["windowHeight"] == 20
+end
+
+@testset "appearance dialog: the window font size applies at once and is not stored" begin
+    locations, root = sd_locations()
+    win = SD_GUI.WindowState("", nothing, nothing; locations)
+    SD_GUI.set_font_size!(win, win.appearance.font_size.value)
+    @test win.props["fontSize"] == 13
+    @test win.props["fontScale"] == 1.0
+    @test SD_GUI.appearance_dialog_apply!(win, false, false, "123", "33", false, "separate", false, "16", false,
+        "20") == ""
+    @test win.props["fontSize"] == 20
+    @test win.props["fontScale"] == 20 / 13
+    @test win.props["defaultFontSize"] == 16
+    @test win.props["defaultFontSizeSource"] == "global file"
+    # The default is stored, and the window's font size is not: opening the dialog again keeps the window's size.
+    @test SD_GUI.appearance_dialog_open!(win) == ""
+    @test win.props["fontSize"] == 20
+    @test win.props["defaultFontSize"] == 16
+    @test SD_GUI.appearance_dialog_apply!(win, false, false, "123", "33", false, "separate", false, "16", false,
+        "40") == "Font size of this window must be a whole number of pixels from 8 to 32; got \"40\""
+    @test win.props["fontSize"] == 20
+    @test SD_GUI.appearance_dialog_apply!(win, false, false, "123", "33", false, "separate", false, "50", false,
+        "20") == "Default font size must be a whole number of pixels from 8 to 32; got \"50\""
+    @test win.props["defaultFontSize"] == 16
+end
+
+@testset "appearance dialog: the built-in defaults that its Reset buttons fill in" begin
+    locations, root = sd_locations()
+    win = SD_GUI.WindowState("", nothing, nothing; locations)
+    @test win.props["builtinWidth"] == 123
+    @test win.props["builtinHeight"] == 33
+    @test win.props["builtinFontSize"] == 13
+    SD_GUI.appearance_dialog_apply!(win, false, false, "90", "20", false, "separate", false, "16", false, "20")
+    @test win.props["builtinWidth"] == 123
+    @test win.props["builtinFontSize"] == 13
+end
+
+@testset "shortcuts dialog: the rows it sends must name every action once" begin
+    rows = sd_drafts("F5", "F2", "F3")
+    @test SD_GUI.shortcut_drafts(rows)[:select] == ("F5", false)
+    @test length(SD_GUI.shortcut_drafts(rows)) == length(MPIEnsemble.Settings.ACTIONS)
+    @test_throws ArgumentError SD_GUI.shortcut_drafts(join(split(rows, '\n')[2:end], '\n'))
+    @test_throws ArgumentError SD_GUI.shortcut_drafts(rows * "\nselect\tF9\ttrue")
+    @test_throws ArgumentError SD_GUI.shortcut_drafts(replace(rows, "select\t" => "bogus\t"))
 end

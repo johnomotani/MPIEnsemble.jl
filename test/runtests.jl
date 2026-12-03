@@ -35,6 +35,7 @@ using MPIEnsemble
     include("test_pane_layout.jl")
     include("test_rearrange.jl")
     include("test_layout_templates.jl")
+    include("test_default_tab.jl")
     include("test_settings.jl")
     include("test_settings_dialog.jl")
     include("test_appearance.jl")

@@ -409,14 +409,14 @@ end
         try
             mpi = rs_start!(win)
             mkpath(dirname(global_file))
-            write(global_file, "[shortcuts]\nreset = \"Ctrl+R\"\n")
+            write(global_file, "[shortcuts]\nreset = \"Ctrl+T\"\n")
             MT_GUI.reload_shortcuts!(win)
             @test rs_press(win, RS_F1) && rs_enter_number(win, "4")
             @test mpi.selected == Set([4])
             # F3 is no longer a shortcut, so it is not handled, and the selection stays.
             @test rs_press(win, RS_F3) === false
             @test mpi.selected == Set([4])
-            @test rs_press(win, 0x52, RS_CTRL) === true
+            @test rs_press(win, 0x54, RS_CTRL) === true
             @test isempty(mpi.selected)
             @test win.failure === nothing
         finally

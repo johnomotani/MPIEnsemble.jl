@@ -15,7 +15,7 @@ Item {
     property bool active: false
     property int rowSpan: 1
     property int colSpan: 1
-    property real gridSpacing: 8
+    property real gridSpacing: Math.round(8 * windowProps.fontScale)
     readonly property color handleColor: "#9ece6a"
     readonly property color handleHighlight: "#c3e88d"
 
@@ -30,18 +30,18 @@ Item {
         visible: handles.active
         anchors.left: parent.left
         anchors.top: parent.top
-        anchors.margins: 6
-        width: 32
-        height: 32
-        radius: 6
+        anchors.margins: Math.round(6 * windowProps.fontScale)
+        width: Math.round(32 * windowProps.fontScale)
+        height: Math.round(32 * windowProps.fontScale)
+        radius: Math.round(6 * windowProps.fontScale)
         color: moveMouse.pressed ? handles.handleHighlight : handles.handleColor
 
         // A hand, drawn from a palm, four fingers and a thumb, so that it needs no symbol font.
         Canvas {
             id: handIcon
             anchors.centerIn: parent
-            width: 22
-            height: 22
+            width: Math.round(22 * windowProps.fontScale)
+            height: Math.round(22 * windowProps.fontScale)
             onPaint: {
                 const ctx = getContext("2d")
                 ctx.reset()
@@ -90,8 +90,8 @@ Item {
         visible: handles.active
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        width: 30
-        height: 30
+        width: Math.round(30 * windowProps.fontScale)
+        height: Math.round(30 * windowProps.fontScale)
         onPaint: {
             const ctx = getContext("2d")
             ctx.reset()
@@ -112,8 +112,8 @@ Item {
         visible: handles.active
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        width: 44
-        height: 44
+        width: Math.round(44 * windowProps.fontScale)
+        height: Math.round(44 * windowProps.fontScale)
         hoverEnabled: true
         cursorShape: Qt.SizeFDiagCursor
         onContainsMouseChanged: resizeCorner.requestPaint()

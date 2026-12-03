@@ -267,6 +267,18 @@ mutable struct WindowState
     # repeats (see `reload_layout_templates!`).
     layout_templates::Vector{Settings.LayoutTemplateState}
     const layout_template_list::Any
+    # The choices of the Appearance dialog's default tab mode, which repeat the templates of both kinds (see
+    # `reload_default_tab_choices!`).
+    const default_tab_list::Any
+    # The base font size of this window in pixels. It starts at the default font size and is changed only by the
+    # Appearance dialog, and it is not stored (see `set_font_size!`).
+    font_size::Int
+end
+
+# One choice of the Appearance dialog's default tab mode: the `label` shown and the `value` that the setting stores.
+struct DefaultTabChoice
+    label::String
+    value::String
 end
 
 function WindowState(startup_input::AbstractString, tall_rows::Union{Nothing, Int},
@@ -298,10 +310,12 @@ function WindowState(startup_input::AbstractString, tall_rows::Union{Nothing, In
     QML.addrole!(rows, "ended", tab_ended)
     win = WindowState(TabSet.Tabs(), Dict{Int, TabView}(), Set{Int}(), rows, pane_model(), mpi_tab_model(),
         props, tall_rows, String(startup_input), launch_options, rank_count, command, true, Int[], nothing, 0, 1,
-        locations, Settings.default_shortcuts(), Settings.default_appearance(), Settings.GroupTemplateState[], template_list(),
-        Settings.LayoutTemplateState[], layout_template_list())
+        locations, Settings.default_shortcuts(), Settings.default_appearance(), Settings.GroupTemplateState[],
+        template_list(), Settings.LayoutTemplateState[], layout_template_list(), default_tab_list(),
+        Settings.APPEARANCE_DEFAULT_FONT_SIZE)
     sync_shortcut_props!(win)
     sync_appearance_props!(win)
+    sync_font_props!(win)
     return win
 end
 
@@ -559,6 +573,7 @@ function run_single_repl(; startup_input::AbstractString = "", tall_rows = nothi
     win = WindowState(startup_input, tall, ranks; command = cmd)
     reload_shortcuts!(win)
     reload_appearance!(win)
+    set_font_size!(win, win.appearance.font_size.value)
     reload_group_templates!(win)
     reload_layout_templates!(win)
     register_functions!(win)
@@ -566,7 +581,7 @@ function run_single_repl(; startup_input::AbstractString = "", tall_rows = nothi
     try
         QML.loadqml(QML_MAIN; tabModel = win.tab_rows, replModel = win.repl_panes, mpiTabs = win.mpi_tabs,
             windowProps = win.props, templateList = win.template_list,
-            layoutTemplateList = win.layout_template_list)
+            layoutTemplateList = win.layout_template_list, defaultTabList = win.default_tab_list)
         register_qml_teardown!()
         open_startup_tab!(win)
         run_loop!(win)
@@ -673,12 +688,8 @@ function register_functions!(win::WindowState)
     QML.qmlfunction("openShortcuts", () -> guarded(() -> shortcut_dialog_open!(win), win, "unexpected error"))
     QML.qmlfunction("captureShortcut", (key, modifiers) ->
         guarded(() -> capture_key_result(key, modifiers), win, "error:unexpected error"))
-    QML.qmlfunction("applyShortcuts", (select, select_local, zoom, zoom_local, reset, reset_local, reset_layout,
-            reset_layout_local) -> guarded(() -> shortcut_dialog_apply!(win, Dict{Symbol, Tuple{String, Bool}}(
-            :select => (String(select), Bool(select_local)),
-            :zoom => (String(zoom), Bool(zoom_local)),
-            :reset => (String(reset), Bool(reset_local)),
-            :reset_layout => (String(reset_layout), Bool(reset_layout_local)))), win, "unexpected error"))
+    QML.qmlfunction("applyShortcuts", rows -> guarded(() -> shortcut_dialog_apply!(win, String(rows)), win,
+        "unexpected error"))
     QML.qmlfunction("addRankGroup", (id, text) -> guarded(
         () -> add_rank_group!(win, Int(id), String(text)), win, "unexpected error"))
     QML.qmlfunction("groupKey", (id, group_id, key, text, modifiers) -> guarded(
@@ -710,9 +721,11 @@ function register_functions!(win::WindowState)
     QML.qmlfunction("deleteLayoutTemplate", name -> guarded(
         () -> delete_layout_template!(win, String(name)), win, "unexpected error"))
     QML.qmlfunction("openAppearance", () -> guarded(() -> appearance_dialog_open!(win), win, "unexpected error"))
-    QML.qmlfunction("applyAppearance", (maximise, maximise_local, width, height, size_local) ->
-        guarded(() -> appearance_dialog_apply!(win, Bool(maximise), Bool(maximise_local), String(width),
-            String(height), Bool(size_local)), win, "unexpected error"))
+    QML.qmlfunction("applyAppearance", (maximise, maximise_local, width, height, size_local, default_tab,
+            default_tab_local, font_size, font_size_local, window_font_size) -> guarded(() -> appearance_dialog_apply!(
+            win, Bool(maximise), Bool(maximise_local), String(width), String(height), Bool(size_local),
+            String(default_tab), Bool(default_tab_local), String(font_size), Bool(font_size_local),
+            String(window_font_size)), win, "unexpected error"))
     return nothing
 end
 
@@ -910,12 +923,16 @@ Throws `ArgumentError`, and opens nothing, if `nranks` is not a positive integer
 """
 function open_mpi_tab!(win::WindowState, nranks::Integer, command::Vector{String} = String[])
     n = check_rank_count(nranks)
+    default = default_tab_start(win, n)
+    notice = default[3]
+    notice == "" || println(stderr, notice)
     mpi = MpiTab(n, command)
     tab = TabSet.open!(win.tabs, :mpi, mpi)
-    set_mpi_status!(mpi, :starting, "Starting $n MPI ranks…")
+    set_mpi_status!(mpi, :starting, notice == "" ? "Starting $n MPI ranks…" : "Starting $n MPI ranks. $notice")
     show_selection!(win)
     push!(win.tab_rows, tab)
     push!(win.mpi_tabs, tab)
+    apply_default_tab!(win, tab.id, default)
     win.props["askLaunch"] = false
     win.props["lastRanks"] = n
     win.props["lastCommand"] = shell_join(command)
@@ -948,6 +965,54 @@ function open_mpi_tab!(win::WindowState)
     (n === nothing || n == 0) &&
         error("the window's rank count is $(repr(n)), so there are no MPI ranks to launch")
     return open_mpi_tab!(win, n, win.startup_command)
+end
+
+# The default tab mode of the window's appearance, checked for an MPI tab of `nranks` ranks, as `(kind, template, notice)`.
+# The template is `nothing` for a separate or combined tab. When the mode cannot be used, because the template it names
+# does not exist or does not fit a tab of `nranks` ranks, the tab is a separate tab, and `notice` says why; otherwise
+# `notice` is "".
+function default_tab_start(win::WindowState, nranks::Integer)
+    kind, name = Settings.parse_default_tab(win.appearance.default_tab.value)
+    kind in (:separate, :combined) && return (kind, nothing, "")
+    if kind === :group
+        template = find_group_template(win, name)
+        template === nothing && return default_tab_refused("there is no group template named \"$name\"")
+        message = group_template_error(template, nranks)
+    else
+        template = find_layout_template(win, name)
+        template === nothing && return default_tab_refused("there is no layout template named \"$name\"")
+        specs = template.group_specs === nothing ? String[] : template.group_specs
+        message = group_specs_error(specs, nranks)
+        message == "" && (message = layout_template_error(template, nranks, length(specs)))
+    end
+    message == "" || return default_tab_refused(message)
+    return (kind, template, "")
+end
+
+# The result of `default_tab_start` for a mode that cannot be used, with the message for the user.
+function default_tab_refused(message::AbstractString)
+    return (:separate, nothing, "The default tab mode could not be used, so this tab starts in separate panes: $message.")
+end
+
+# Give the new MPI tab `id` the default tab mode checked by `default_tab_start`: its mode for the combined output, its rank
+# groups from a group template, which also shows the groups, or its placement from a layout template.
+function apply_default_tab!(win::WindowState, id::Int, default)
+    kind, template, _ = default
+    kind === :separate && return nothing
+    if kind === :combined
+        set_mode!(win, mpi_state(win, id, "a mode"), :combined)
+        return nothing
+    end
+    if kind === :layout && template.group_specs !== nothing
+        for spec in template.group_specs
+            add_rank_group!(win, id, spec) == "" ||
+                error("rank group specification $(repr(spec)) of layout template $(repr(template.name)) was checked but not added")
+        end
+    end
+    message = kind === :group ? select_group_template!(win, id, template.name) :
+        select_layout_template!(win, id, template.name)
+    message == "" || error("the default tab mode could not be applied to the new tab: $message")
+    return nothing
 end
 
 # Set the status of an MPI tab and the properties that QML reads for it. `message` is the text shown in
@@ -1037,6 +1102,12 @@ function attach_job!(win::WindowState, mpi::MpiTab, job::MpiLauncher.Job)
         for conn in job.ranks
             push!(mpi.views, new_view(win, changed -> ReplPane.State(conn, RANK_ROWS, RANK_COLS; changed);
                 rank = conn.rank))
+        end
+        # QML sizes a pane when it is shown, and the rank panes are hidden in the groups mode. A rank prints its output
+        # at the size it has been given, so each new pane is sized here, or the groups would show no output until
+        # a rank pane is shown.
+        for view in mpi.views
+            ReplPane.size!(view.session, RANK_ROWS, RANK_COLS)
         end
         mpi.props["panes"] = true
         sync_layout_props!(mpi)
@@ -2016,6 +2087,7 @@ function reload_group_templates!(win::WindowState)
     for template in templates
         push!(win.template_list, template)
     end
+    reload_default_tab_choices!(win)
     sync_mode_props!(win)
     return nothing
 end
@@ -2044,20 +2116,33 @@ function select_group_template!(win::WindowState, id::Int, name::AbstractString)
     mpi = mpi_state(win, id, "a group template")
     template = find_group_template(win, name)
     template === nothing && return "there is no group template named \"$name\""
-    for spec in template.specs
-        try
-            parse_rank_spec(spec, mpi.nranks)
-        catch err
-            err isa ArgumentError || rethrow()
-            return err.msg
-        end
-    end
+    message = group_template_error(template, mpi.nranks)
+    message == "" || return message
     for group_id in [g.id for g in mpi.groups]
         remove_rank_group!(win, id, group_id)
     end
     for spec in template.specs
         add_rank_group!(win, id, spec) == "" ||
             error("rank group specification $(repr(spec)) of group template $(repr(name)) was checked but not added")
+    end
+    return ""
+end
+
+# The message for why the group template `template` cannot give rank groups to a tab of `nranks` ranks, or "" when it can.
+function group_template_error(template::Settings.GroupTemplateState, nranks::Integer)
+    return group_specs_error(template.specs, nranks)
+end
+
+# The message for the first of the rank specifications `specs` that does not match ranks of a tab of `nranks` ranks, or
+# "" when all of them do.
+function group_specs_error(specs::AbstractVector{<:AbstractString}, nranks::Integer)
+    for spec in specs
+        try
+            parse_rank_spec(spec, nranks)
+        catch err
+            err isa ArgumentError || rethrow()
+            return err.msg
+        end
     end
     return ""
 end
@@ -2100,7 +2185,41 @@ function reload_layout_templates!(win::WindowState)
     for template in templates
         push!(win.layout_template_list, template)
     end
+    reload_default_tab_choices!(win)
     sync_mode_props!(win)
+    return nothing
+end
+
+# The model of the default tab mode choices that the Appearance dialog repeats, with the roles `label` and `value`.
+function default_tab_list()
+    model = QML.JuliaItemModel(DefaultTabChoice[], false)
+    QML.addrole!(model, "label", c -> c.label)
+    QML.addrole!(model, "value", c -> c.value)
+    return model
+end
+
+# The choices of the default tab mode: "Separate panes", then each group template and each layout template, in the order
+# that the templates are held.
+function default_tab_choices(win::WindowState)
+    choices = [DefaultTabChoice("Separate panes", Settings.APPEARANCE_DEFAULT_TAB),
+        DefaultTabChoice("Combined output", "combined")]
+    for t in win.group_templates
+        push!(choices, DefaultTabChoice("Group template: $(t.name)", "group:$(t.name)"))
+    end
+    for t in win.layout_templates
+        push!(choices, DefaultTabChoice("Layout template: $(t.name)", "layout:$(t.name)"))
+    end
+    return choices
+end
+
+# Set the model that the Appearance dialog repeats to the current choices (see `default_tab_choices`). Called when either
+# kind of template is read again.
+function reload_default_tab_choices!(win::WindowState)
+    n = length(win.default_tab_list)
+    n > 0 && QML.remove_rows!(win.default_tab_list, 1, n)
+    for choice in default_tab_choices(win)
+        push!(win.default_tab_list, choice)
+    end
     return nothing
 end
 
@@ -2116,7 +2235,8 @@ function save_layout_template!(win::WindowState, id::Int, name::AbstractString, 
     placed = mpi.group_layout !== nothing
     try
         Settings.save_layout_template(win.locations, name, mpi.grid_columns, layout_tuples(mpi.layout),
-            placed ? mpi.group_columns : nothing, placed ? layout_tuples(mpi.group_layout) : nothing; local_layer)
+            placed ? mpi.group_columns : nothing, placed ? layout_tuples(mpi.group_layout) : nothing;
+            group_specs = placed ? [g.spec for g in mpi.groups] : nothing, local_layer)
     catch err
         (err isa ArgumentError || err isa Settings.SettingsError) || rethrow()
         return err.msg
@@ -2133,28 +2253,10 @@ function select_layout_template!(win::WindowState, id::Int, name::AbstractString
     mpi = mpi_state(win, id, "a layout template")
     template = find_layout_template(win, name)
     template === nothing && return "there is no layout template named \"$name\""
-    nranks = length(template.cells)
-    nranks == mpi.nranks || return "layout template $(repr(name)) places $nranks panes, but this tab has $(mpi.nranks) ranks"
+    message = layout_template_error(template, mpi.nranks, length(mpi.groups))
+    message == "" || return message
     layout = [PaneLayout.Cell(c...) for c in template.cells]
-    try
-        PaneLayout.check_layout(layout, template.columns)
-    catch err
-        err isa ArgumentError || rethrow()
-        return "layout template $(repr(name)) is not a valid layout: $(err.msg)"
-    end
-    group_layout = nothing
-    if template.group_cells !== nothing
-        ngroups = length(template.group_cells)
-        ngroups == length(mpi.groups) ||
-            return "layout template $(repr(name)) places $ngroups rank groups, but this tab has $(length(mpi.groups))"
-        group_layout = [PaneLayout.Cell(c...) for c in template.group_cells]
-        try
-            PaneLayout.check_layout(group_layout, template.group_columns)
-        catch err
-            err isa ArgumentError || rethrow()
-            return "layout template $(repr(name)) is not a valid layout of the rank groups: $(err.msg)"
-        end
-    end
+    group_layout = template.group_cells === nothing ? nothing : [PaneLayout.Cell(c...) for c in template.group_cells]
     mpi.layout = layout
     mpi.grid_columns = template.columns
     sync_layout_props!(mpi)
@@ -2163,6 +2265,32 @@ function select_layout_template!(win::WindowState, id::Int, name::AbstractString
         mpi.group_columns = template.group_columns
     end
     sync_group_layout_props!(mpi)
+    return ""
+end
+
+# The message for why the layout template `template` cannot be applied to a tab of `nranks` ranks and `ngroups` rank
+# groups, or "" when it can. The template must place as many panes as the tab has ranks, and when it places the rank
+# groups, as many groups as the tab has.
+function layout_template_error(template::Settings.LayoutTemplateState, nranks::Integer, ngroups::Integer)
+    name = template.name
+    nplaced = length(template.cells)
+    nplaced == nranks || return "layout template $(repr(name)) places $nplaced panes, but this tab has $nranks ranks"
+    try
+        PaneLayout.check_layout([PaneLayout.Cell(c...) for c in template.cells], template.columns)
+    catch err
+        err isa ArgumentError || rethrow()
+        return "layout template $(repr(name)) is not a valid layout: $(err.msg)"
+    end
+    template.group_cells === nothing && return ""
+    ngroup_cells = length(template.group_cells)
+    ngroup_cells == ngroups ||
+        return "layout template $(repr(name)) places $ngroup_cells rank groups, but this tab has $ngroups"
+    try
+        PaneLayout.check_layout([PaneLayout.Cell(c...) for c in template.group_cells], template.group_columns)
+    catch err
+        err isa ArgumentError || rethrow()
+        return "layout template $(repr(name)) is not a valid layout of the rank groups: $(err.msg)"
+    end
     return ""
 end
 
@@ -2566,15 +2694,34 @@ end
 # Called from the Shortcuts dialog's OK button, with the text and the local box of each action (see
 # `Settings.apply_shortcuts`). Returns the error for the dialog, or "" when the shortcuts were stored. Nothing is
 # written when the dialog's values are invalid.
-function shortcut_dialog_apply!(win::WindowState, drafts)
+function shortcut_dialog_apply!(win::WindowState, rows::AbstractString)
     try
-        win.shortcuts = Settings.apply_shortcuts(win.locations, drafts)
+        win.shortcuts = Settings.apply_shortcuts(win.locations, shortcut_drafts(rows))
     catch err
         (err isa ArgumentError || err isa Settings.SettingsError) || rethrow()
         return err.msg
     end
     sync_shortcut_props!(win)
     return ""
+end
+
+# The drafts of the Shortcuts dialog for `Settings.apply_shortcuts`, from its rows: one line for each action, as the
+# action's name, its text and "true" or "false" for whether it is stored for this project, separated by tabs. Throws
+# `ArgumentError` for a line of another form, or when the rows do not give every action once.
+function shortcut_drafts(rows::AbstractString)
+    drafts = Dict{Symbol, Tuple{String, Bool}}()
+    for line in split(rows, '\n'; keepempty = false)
+        fields = split(line, '\t')
+        length(fields) == 3 && fields[3] in ("true", "false") ||
+            throw(ArgumentError("the shortcut row $(repr(line)) is not an action, a shortcut and a box"))
+        action = Symbol(fields[1])
+        action in Settings.ACTIONS || throw(ArgumentError("unknown shortcut action $(repr(fields[1]))"))
+        haskey(drafts, action) && throw(ArgumentError("the shortcut $(repr(fields[1])) is given twice"))
+        drafts[action] = (String(fields[2]), fields[3] == "true")
+    end
+    Set(keys(drafts)) == Set(Settings.ACTIONS) ||
+        throw(ArgumentError("the shortcut rows do not give every action"))
+    return drafts
 end
 
 # Load the appearance settings into `win`, and set the properties that QML reads. A settings file that cannot be read,
@@ -2597,6 +2744,31 @@ function sync_appearance_props!(win::WindowState)
     win.props["windowHeight"] = a.size.value.height
     win.props["sizeSource"] = Settings.source_label(a.size.source)
     win.props["sizeLocal"] = a.size.local_value !== nothing
+    win.props["defaultTab"] = a.default_tab.value
+    win.props["defaultTabSource"] = Settings.source_label(a.default_tab.source)
+    win.props["defaultTabLocal"] = a.default_tab.local_value !== nothing
+    win.props["defaultFontSize"] = a.font_size.value
+    win.props["defaultFontSizeSource"] = Settings.source_label(a.font_size.source)
+    win.props["defaultFontSizeLocal"] = a.font_size.local_value !== nothing
+    # The built-in defaults, which the dialog's Reset buttons fill in.
+    win.props["builtinWidth"] = Settings.APPEARANCE_DEFAULT_SIZE.width
+    win.props["builtinHeight"] = Settings.APPEARANCE_DEFAULT_SIZE.height
+    win.props["builtinFontSize"] = Settings.APPEARANCE_DEFAULT_FONT_SIZE
+    return nothing
+end
+
+# Set the properties that scale the window's font sizes: `fontSize` is the base font size of the window in pixels, and
+# `fontScale` the factor that QML applies to each size it writes for `Settings.FONT_SIZE_NOMINAL`.
+function sync_font_props!(win::WindowState)
+    win.props["fontSize"] = win.font_size
+    win.props["fontScale"] = Settings.font_scale(win.font_size)
+    return nothing
+end
+
+# Set the base font size of this window, which takes effect at once. The stored default is not changed.
+function set_font_size!(win::WindowState, font_size::Integer)
+    win.font_size = font_size
+    sync_font_props!(win)
     return nothing
 end
 
@@ -2612,12 +2784,18 @@ function appearance_dialog_open!(win::WindowState)
     return ""
 end
 
-# Called from the Appearance dialog's OK button (see `Settings.apply_appearance`). Returns the error for the dialog, or
-# "" when the settings were stored. Nothing is written when the dialog's values are invalid.
+# Called from the Appearance dialog's OK button (see `Settings.apply_appearance`). `font_size` is the stored default
+# font size, and `window_font_size` the font size of this window, which is not stored. Returns the error for the dialog,
+# or "" when the settings were stored. Nothing is written, and the window's font size is unchanged, when a value of the
+# dialog is invalid.
 function appearance_dialog_apply!(win::WindowState, maximise::Bool, maximise_local::Bool, width::AbstractString,
-        height::AbstractString, size_local::Bool)
+        height::AbstractString, size_local::Bool, default_tab::AbstractString, default_tab_local::Bool,
+        font_size::AbstractString, font_size_local::Bool, window_font_size::AbstractString)
     try
-        win.appearance = Settings.apply_appearance(win.locations; maximise, maximise_local, width, height, size_local)
+        window_size = Settings.parse_font_size_text(window_font_size, "Font size of this window")
+        win.appearance = Settings.apply_appearance(win.locations; maximise, maximise_local, width, height, size_local,
+            default_tab, default_tab_local, font_size, font_size_local)
+        set_font_size!(win, window_size)
     catch err
         (err isa ArgumentError || err isa Settings.SettingsError) || rethrow()
         return err.msg

@@ -19,8 +19,8 @@ Controls.Dialog {
 
     parent: Controls.Overlay.overlay
     anchors.centerIn: parent
-    width: 420
-    padding: 16
+    width: Math.round(420 * windowProps.fontScale)
+    padding: Math.round(16 * windowProps.fontScale)
     modal: true
     focus: true
     closePolicy: Controls.Popup.CloseOnEscape
@@ -57,63 +57,61 @@ Controls.Dialog {
     background: Rectangle {
         color: "#1f2335"
         border.color: "#292e42"
-        radius: 4
+        radius: Math.round(4 * windowProps.fontScale)
     }
 
     header: Text {
         text: dialog.title
         color: "#c0caf5"
-        font.pixelSize: 14
+        font.pixelSize: Math.round(14 * windowProps.fontScale)
         font.bold: true
-        leftPadding: 16
-        rightPadding: 16
-        topPadding: 12
-        bottomPadding: 4
+        leftPadding: Math.round(16 * windowProps.fontScale)
+        rightPadding: Math.round(16 * windowProps.fontScale)
+        topPadding: Math.round(12 * windowProps.fontScale)
+        bottomPadding: Math.round(4 * windowProps.fontScale)
     }
 
     component DialogButton: Controls.Button {
         id: button
 
-        implicitWidth: 84
-        implicitHeight: 30
-
+        implicitWidth: Math.round(84 * windowProps.fontScale)
+        implicitHeight: Math.round(30 * windowProps.fontScale)
         contentItem: Text {
             text: button.text
             color: "#c0caf5"
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
         }
         background: Rectangle {
-            radius: 3
+            radius: Math.round(3 * windowProps.fontScale)
             color: button.down ? "#1f2335" : "#292e42"
             border.color: "#292e42"
         }
     }
 
     contentItem: Column {
-        spacing: 8
-
+        spacing: Math.round(8 * windowProps.fontScale)
         Text {
             width: dialog.availableWidth
             text: "The name of the template. It saves the rank groups of this tab, and can be selected from the Mode menu."
             color: "#a9b1d6"
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
             wrapMode: Text.WordWrap
         }
 
         Controls.TextField {
             id: field
             width: dialog.availableWidth
-            height: 30
+            height: Math.round(30 * windowProps.fontScale)
             color: "#c0caf5"
             selectionColor: "#3d59a1"
             selectedTextColor: "#c0caf5"
-            font.pixelSize: 14
+            font.pixelSize: Math.round(14 * windowProps.fontScale)
             selectByMouse: true
             background: Rectangle {
                 color: "#16161e"
-                radius: 3
+                radius: Math.round(3 * windowProps.fontScale)
                 border.color: field.activeFocus ? "#7aa2f7" : "#292e42"
             }
         }
@@ -123,11 +121,11 @@ Controls.Dialog {
             enabled: windowProps.localAvailable
             text: "Store for this project only"
             contentItem: Text {
-                leftPadding: localBox.indicator.width + 8
+                leftPadding: localBox.indicator.width + Math.round(8 * windowProps.fontScale)
                 text: localBox.text
                 color: localBox.enabled ? "#c0caf5" : "#565f89"
                 verticalAlignment: Text.AlignVCenter
-                font.pixelSize: 13
+                font.pixelSize: Math.round(13 * windowProps.fontScale)
             }
         }
 
@@ -138,7 +136,7 @@ Controls.Dialog {
                 " (" + windowProps.localRule + ")" :
                 "Store for this project only is not available: " + windowProps.localReason
             color: "#a9b1d6"
-            font.pixelSize: 12
+            font.pixelSize: Math.round(12 * windowProps.fontScale)
             wrapMode: windowProps.localAvailable ? Text.WrapAnywhere : Text.WordWrap
         }
 
@@ -146,20 +144,18 @@ Controls.Dialog {
             width: dialog.availableWidth
             text: dialog.messageText
             color: dialog.messageIsError ? "#f7768e" : "#c0caf5"
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
             wrapMode: Text.WordWrap
         }
     }
 
     footer: Item {
-        implicitHeight: 50
-
+        implicitHeight: Math.round(50 * windowProps.fontScale)
         Row {
             anchors.right: parent.right
-            anchors.rightMargin: 16
+            anchors.rightMargin: Math.round(16 * windowProps.fontScale)
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 8
-
+            spacing: Math.round(8 * windowProps.fontScale)
             DialogButton {
                 text: "Cancel"
                 onClicked: dialog.reject()

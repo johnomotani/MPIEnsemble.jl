@@ -75,8 +75,8 @@ Controls.ApplicationWindow {
 
         parent: Controls.Overlay.overlay
         anchors.centerIn: parent
-        width: 360
-        padding: 16
+        width: Math.round(360 * windowProps.fontScale)
+        padding: Math.round(16 * windowProps.fontScale)
         modal: true
         title: "Select group template"
         standardButtons: Controls.Dialog.Ok
@@ -90,13 +90,13 @@ Controls.ApplicationWindow {
         background: Rectangle {
             color: "#1f2335"
             border.color: "#292e42"
-            radius: 4
+            radius: Math.round(4 * windowProps.fontScale)
         }
         contentItem: Text {
             width: templateErrorDialog.availableWidth
             text: templateErrorDialog.messageText
             color: "#f7768e"
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
             wrapMode: Text.WordWrap
         }
     }
@@ -106,12 +106,67 @@ Controls.ApplicationWindow {
         id: appearanceDialog
     }
 
+    // The keyboard shortcuts of the window's actions, which are the menu items' shortcuts (see MenuEntry). Each does what
+    // its menu item does, and is enabled as the item is.
+    Shortcut {
+        sequence: windowProps.shortcutSeparatePanesMode
+        context: Qt.ApplicationShortcut
+        enabled: windowProps.modeEnabled
+        onActivated: Julia.setMode(win.selectedId, "separate")
+    }
+    Shortcut {
+        sequence: windowProps.shortcutCombinedOutputMode
+        context: Qt.ApplicationShortcut
+        enabled: windowProps.modeEnabled
+        onActivated: Julia.setMode(win.selectedId, "combined")
+    }
+    Shortcut {
+        sequence: windowProps.shortcutPrimaryRank
+        context: Qt.ApplicationShortcut
+        enabled: windowProps.modeEnabled
+        onActivated: primaryRankDialog.open()
+    }
+    Shortcut {
+        sequence: windowProps.shortcutAddGroupPane
+        context: Qt.ApplicationShortcut
+        enabled: windowProps.modeEnabled
+        onActivated: rankGroupDialog.open()
+    }
+    Shortcut {
+        sequence: windowProps.shortcutSaveGroupTemplate
+        context: Qt.ApplicationShortcut
+        enabled: windowProps.modeEnabled && windowProps.hasGroups
+        onActivated: saveGroupTemplateDialog.open()
+    }
+    Shortcut {
+        sequence: windowProps.shortcutShortcutsDialog
+        context: Qt.ApplicationShortcut
+        onActivated: settingsDialog.open()
+    }
+    Shortcut {
+        sequence: windowProps.shortcutAppearanceDialog
+        context: Qt.ApplicationShortcut
+        onActivated: appearanceDialog.open()
+    }
+    Shortcut {
+        sequence: windowProps.shortcutRearrangePanes
+        context: Qt.ApplicationShortcut
+        enabled: windowProps.modeEnabled && windowProps.mode !== "combined"
+        onActivated: Julia.setRearranging(win.selectedId, !windowProps.rearranging)
+    }
+    Shortcut {
+        sequence: windowProps.shortcutSaveLayoutTemplate
+        context: Qt.ApplicationShortcut
+        enabled: windowProps.modeEnabled
+        onActivated: saveLayoutTemplateDialog.open()
+    }
+
     // The metrics of the monospace font that the panes use (see Pane.qml), which convert the window size in characters
     // to pixels.
     TextMetrics {
         id: cellMetrics
         font.family: "monospace"
-        font.pixelSize: 13
+        font.pixelSize: Math.round(13 * windowProps.fontScale)
         text: "MMMMMMMMMM"
     }
 
@@ -130,30 +185,68 @@ Controls.ApplicationWindow {
     }
 
     // A menu in the dark palette. Its items, including the titles of its submenus, are MenuEntry items.
+    // Qt does not widen a menu when its items' widths change after it is built, so the menu takes the width of its
+    // widest item each time it is about to show.
     component DarkMenu: Controls.Menu {
         delegate: MenuEntry {}
+        onAboutToShow: {
+            let w = 0
+            for (let i = 0; i < count; ++i)
+                w = Math.max(w, itemAt(i).implicitWidth)
+            implicitWidth = w
+        }
         background: Rectangle {
-            implicitWidth: 180
             color: "#1f2335"
             border.color: "#292e42"
         }
     }
 
     // An item of a menu. An item that is not available is drawn in a dimmer grey that stays readable.
+    // A menu item. `shortcut` is the key sequence that triggers the item, shown on the right; the root's Shortcut
+    // elements trigger it (see below), since a menu's items exist only while the menu is open.
     component MenuEntry: Controls.MenuItem {
         id: entry
         property color textColor: "#c0caf5"
+        property string shortcut: ""
 
-        contentItem: Text {
-            leftPadding: entry.checkable ? 28 : 12
-            rightPadding: 12
-            verticalAlignment: Text.AlignVCenter
+        // The width of the label and the shortcut, measured as text so that the item is wide enough for both.
+        TextMetrics {
+            id: labelMetrics
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
             text: entry.text
-            color: entry.enabled ? entry.textColor : "#737aa2"
-            font.pixelSize: 13
+        }
+        TextMetrics {
+            id: keysMetrics
+            font.pixelSize: Math.round(12 * windowProps.fontScale)
+            text: entry.shortcut
+        }
+        // The label is indented past the check mark of a checkable entry, and the keys are kept clear of the label.
+        readonly property real labelInset: Math.round((entry.checkable ? 28 : 12) * windowProps.fontScale)
+        implicitWidth: labelMetrics.advanceWidth + keysMetrics.advanceWidth + labelInset +
+            Math.round(36 * windowProps.fontScale)
+
+        contentItem: Item {
+            Text {
+                id: label
+                anchors.left: parent.left
+                anchors.leftMargin: labelInset
+                anchors.verticalCenter: parent.verticalCenter
+                text: entry.text
+                color: entry.enabled ? entry.textColor : "#737aa2"
+                font.pixelSize: Math.round(13 * windowProps.fontScale)
+            }
+            Text {
+                id: keys
+                anchors.right: parent.right
+                anchors.rightMargin: Math.round(12 * windowProps.fontScale)
+                anchors.verticalCenter: parent.verticalCenter
+                text: entry.shortcut
+                color: "#a9b1d6"
+                font.pixelSize: Math.round(12 * windowProps.fontScale)
+            }
         }
         background: Rectangle {
-            implicitHeight: 28
+            implicitHeight: Math.round(28 * windowProps.fontScale)
             color: entry.highlighted ? "#292e42" : "transparent"
         }
     }
@@ -171,7 +264,7 @@ Controls.ApplicationWindow {
 
     menuBar: Controls.MenuBar {
         background: Rectangle {
-            implicitHeight: 28
+            implicitHeight: Math.round(28 * windowProps.fontScale)
             color: "#16161e"
         }
 
@@ -179,15 +272,15 @@ Controls.ApplicationWindow {
             id: menuBarItem
 
             contentItem: Text {
-                leftPadding: 10
-                rightPadding: 10
+                leftPadding: Math.round(10 * windowProps.fontScale)
+                rightPadding: Math.round(10 * windowProps.fontScale)
                 verticalAlignment: Text.AlignVCenter
                 text: menuBarItem.text
                 color: "#c0caf5"
-                font.pixelSize: 13
+                font.pixelSize: Math.round(13 * windowProps.fontScale)
             }
             background: Rectangle {
-                implicitHeight: 28
+                implicitHeight: Math.round(28 * windowProps.fontScale)
                 color: menuBarItem.highlighted ? "#292e42" : "transparent"
             }
         }
@@ -197,11 +290,13 @@ Controls.ApplicationWindow {
 
             MenuEntry {
                 text: "Shortcuts..."
+                shortcut: windowProps.shortcutShortcutsDialog
                 onTriggered: settingsDialog.open()
             }
 
             MenuEntry {
                 text: "Appearance..."
+                shortcut: windowProps.shortcutAppearanceDialog
                 onTriggered: appearanceDialog.open()
             }
         }
@@ -213,6 +308,7 @@ Controls.ApplicationWindow {
 
             MenuEntry {
                 text: "Separate panes"
+                shortcut: windowProps.shortcutSeparatePanesMode
                 checkable: true
                 enabled: windowProps.modeEnabled
                 checked: windowProps.mode === "separate"
@@ -223,6 +319,7 @@ Controls.ApplicationWindow {
             }
             MenuEntry {
                 text: "Combined output"
+                shortcut: windowProps.shortcutCombinedOutputMode
                 checkable: true
                 enabled: windowProps.modeEnabled
                 checked: windowProps.mode === "combined"
@@ -234,6 +331,7 @@ Controls.ApplicationWindow {
             Controls.MenuSeparator {}
             MenuEntry {
                 text: "Primary rank (" + windowProps.primaryRank + ")..."
+                shortcut: windowProps.shortcutPrimaryRank
                 enabled: windowProps.modeEnabled
                 onTriggered: primaryRankDialog.open()
             }
@@ -250,12 +348,14 @@ Controls.ApplicationWindow {
             }
             MenuEntry {
                 text: "Add group pane..."
+                shortcut: windowProps.shortcutAddGroupPane
                 enabled: windowProps.modeEnabled
                 onTriggered: rankGroupDialog.open()
             }
             Controls.MenuSeparator {}
             MenuEntry {
                 text: "Save group template..."
+                shortcut: windowProps.shortcutSaveGroupTemplate
                 enabled: windowProps.modeEnabled && windowProps.hasGroups
                 onTriggered: saveGroupTemplateDialog.open()
             }
@@ -312,6 +412,7 @@ Controls.ApplicationWindow {
 
             MenuEntry {
                 text: "Rearrange panes"
+                shortcut: windowProps.shortcutRearrangePanes
                 checkable: true
                 enabled: windowProps.modeEnabled && windowProps.mode !== "combined"
                 checked: windowProps.rearranging
@@ -323,6 +424,7 @@ Controls.ApplicationWindow {
             Controls.MenuSeparator {}
             MenuEntry {
                 text: "Save layout template..."
+                shortcut: windowProps.shortcutSaveLayoutTemplate
                 enabled: windowProps.modeEnabled
                 onTriggered: saveLayoutTemplateDialog.open()
             }
@@ -380,15 +482,14 @@ Controls.ApplicationWindow {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        height: 32
+        height: Math.round(32 * windowProps.fontScale)
         color: "#16161e"
 
         Row {
             anchors.left: parent.left
             anchors.top: parent.top
             anchors.bottom: parent.bottom
-            spacing: 2
-
+            spacing: Math.round(2 * windowProps.fontScale)
             Repeater {
                 model: tabModel
 
@@ -398,20 +499,20 @@ Controls.ApplicationWindow {
                     required property string tabTitle
                     required property bool ended
 
-                    width: 170
+                    width: Math.round(170 * windowProps.fontScale)
                     height: tabBar.height
                     color: tab.tabId === win.selectedId ? "#292e42" : "#1f2335"
 
                     Text {
                         anchors.left: parent.left
-                        anchors.leftMargin: 10
+                        anchors.leftMargin: Math.round(10 * windowProps.fontScale)
                         anchors.right: closeButton.left
-                        anchors.rightMargin: 6
+                        anchors.rightMargin: Math.round(6 * windowProps.fontScale)
                         anchors.verticalCenter: parent.verticalCenter
                         text: tab.tabTitle
                         elide: Text.ElideRight
                         color: tab.ended ? "#565f89" : "#c0caf5"
-                        font.pixelSize: 13
+                        font.pixelSize: Math.round(13 * windowProps.fontScale)
                     }
 
                     // Left click selects the tab; middle click closes it. The close button is above
@@ -430,18 +531,18 @@ Controls.ApplicationWindow {
                     Rectangle {
                         id: closeButton
                         anchors.right: parent.right
-                        anchors.rightMargin: 4
+                        anchors.rightMargin: Math.round(4 * windowProps.fontScale)
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 20
-                        height: 20
-                        radius: 3
+                        width: Math.round(20 * windowProps.fontScale)
+                        height: Math.round(20 * windowProps.fontScale)
+                        radius: Math.round(3 * windowProps.fontScale)
                         color: closeMouse.containsMouse ? "#3b4261" : "transparent"
 
                         Text {
                             anchors.centerIn: parent
                             text: "×"
                             color: "#c0caf5"
-                            font.pixelSize: 15
+                            font.pixelSize: Math.round(15 * windowProps.fontScale)
                         }
 
                         MouseArea {
@@ -457,7 +558,7 @@ Controls.ApplicationWindow {
 
             Rectangle {
                 id: newTabButton
-                width: 32
+                width: Math.round(32 * windowProps.fontScale)
                 height: tabBar.height
                 color: newMouse.containsMouse ? "#292e42" : "transparent"
 
@@ -465,7 +566,7 @@ Controls.ApplicationWindow {
                     anchors.centerIn: parent
                     text: "+"
                     color: "#c0caf5"
-                    font.pixelSize: 18
+                    font.pixelSize: Math.round(18 * windowProps.fontScale)
                 }
 
                 MouseArea {
@@ -492,7 +593,7 @@ Controls.ApplicationWindow {
 
             delegate: Pane {
                 anchors.fill: parent
-                anchors.margins: 8
+                anchors.margins: Math.round(8 * windowProps.fontScale)
                 visible: paneId === win.selectedPane
             }
         }
@@ -503,7 +604,7 @@ Controls.ApplicationWindow {
 
             delegate: MpiTabView {
                 anchors.fill: parent
-                anchors.margins: 8
+                anchors.margins: Math.round(8 * windowProps.fontScale)
                 selectedId: win.selectedId
             }
         }

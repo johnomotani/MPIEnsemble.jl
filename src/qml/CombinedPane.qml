@@ -24,8 +24,7 @@ Rectangle {
     color: "#24283b"
     border.color: activeFocus ? "#7aa2f7" : "#3b4261"
     border.width: 2
-    radius: 4
-
+    radius: Math.round(4 * windowProps.fontScale)
     required property int tabId
     required property var rowModel
     required property string title
@@ -38,7 +37,7 @@ Rectangle {
     TextMetrics {
         id: metrics
         font.family: "monospace"
-        font.pixelSize: 13
+        font.pixelSize: Math.round(13 * windowProps.fontScale)
         text: "MMMMMMMMMM"
     }
 
@@ -112,8 +111,8 @@ Rectangle {
     ListView {
         id: view
         anchors.fill: parent
-        anchors.margins: 6
-        anchors.rightMargin: 22
+        anchors.margins: Math.round(6 * windowProps.fontScale)
+        anchors.rightMargin: Math.round(22 * windowProps.fontScale)
         clip: true
         model: rowModel
         boundsBehavior: Flickable.StopAtBounds
@@ -151,7 +150,7 @@ Rectangle {
             textFormat: Text.RichText
             wrapMode: Text.WrapAnywhere
             font.family: "monospace"
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
             color: "#c0caf5"
             verticalAlignment: Text.AlignTop
         }
@@ -178,18 +177,18 @@ Rectangle {
     // view by one page.
     Rectangle {
         id: bar
-        readonly property real minThumb: 24
+        readonly property real minThumb: Math.round(24 * windowProps.fontScale)
         readonly property real thumbHeight: Math.min(height, Math.max(minThumb, view.visibleArea.heightRatio * height))
         readonly property real room: height - thumbHeight
 
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.right: parent.right
-        anchors.topMargin: 6
-        anchors.bottomMargin: 6
-        anchors.rightMargin: 6
-        width: 12
-        radius: 3
+        anchors.topMargin: Math.round(6 * windowProps.fontScale)
+        anchors.bottomMargin: Math.round(6 * windowProps.fontScale)
+        anchors.rightMargin: Math.round(6 * windowProps.fontScale)
+        width: Math.round(12 * windowProps.fontScale)
+        radius: Math.round(3 * windowProps.fontScale)
         color: "#1f2335"
 
         Rectangle {
@@ -197,7 +196,7 @@ Rectangle {
             width: parent.width
             height: bar.thumbHeight
             y: Math.min(bar.room, Math.max(0, view.visibleArea.yPosition * bar.height))
-            radius: 3
+            radius: Math.round(3 * windowProps.fontScale)
             color: "#7aa2f7"
         }
 
@@ -241,9 +240,9 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.margins: 8
+        anchors.margins: Math.round(8 * windowProps.fontScale)
         height: bannerText.implicitHeight + 16
-        radius: 4
+        radius: Math.round(4 * windowProps.fontScale)
         color: "#292e42"
         border.color: "#e0af68"
         border.width: 1
@@ -251,11 +250,11 @@ Rectangle {
         Text {
             id: bannerText
             anchors.fill: parent
-            anchors.margins: 8
+            anchors.margins: Math.round(8 * windowProps.fontScale)
             text: pane.endText
             wrapMode: Text.WordWrap
             color: "#c0caf5"
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
         }
     }
 
@@ -263,12 +262,12 @@ Rectangle {
     Rectangle {
         enabled: false
         anchors.top: parent.top
-        anchors.topMargin: 6
+        anchors.topMargin: Math.round(6 * windowProps.fontScale)
         anchors.right: bar.left
-        anchors.rightMargin: 4
+        anchors.rightMargin: Math.round(4 * windowProps.fontScale)
         width: titleText.implicitWidth + 10
-        height: titleText.implicitHeight + 2
-        radius: 4
+        height: titleText.implicitHeight + Math.round(2 * windowProps.fontScale)
+        radius: Math.round(4 * windowProps.fontScale)
         color: "#cc1f2335"
 
         Text {
@@ -276,7 +275,7 @@ Rectangle {
             anchors.centerIn: parent
             text: pane.title
             color: "#a9b1d6"
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
         }
     }
 }

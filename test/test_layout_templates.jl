@@ -112,7 +112,7 @@ end
             open(locations.global_file, "w") do io
                 TOML.print(io, Dict("layout_templates" => Dict(
                     "one group" => Dict("columns" => 3, "cells" => [[1, 1, 1, 1], [1, 2, 1, 1], [1, 3, 1, 1], [2, 1, 1, 1], [2, 2, 1, 1]],
-                        "group_columns" => 1, "group_cells" => [[1, 1, 1, 1]]),
+                        "group_columns" => 1, "group_cells" => [[1, 1, 1, 1]], "group_specs" => ["0"]),
                     "two ranks" => Dict("columns" => 2, "cells" => [[1, 1, 1, 1], [1, 2, 1, 1]]),
                     "overlap" => Dict("columns" => 3, "cells" => [[1, 1, 1, 2], [1, 2, 1, 1], [2, 1, 1, 1],
                         [2, 2, 1, 1], [2, 3, 1, 1]]))))
@@ -142,7 +142,7 @@ end
 
     LT_SETTINGS.save_layout_template(locations, "plain", 2, plain, nothing, nothing; local_layer = false)
     LT_SETTINGS.save_layout_template(locations, "grouped", 2, grouped, 2, [(1, 1, 1, 1), (1, 2, 1, 1)];
-        local_layer = true)
+        group_specs = ["0", "1"], local_layer = true)
     states = LT_SETTINGS.load_layout_templates(locations)
     @test [(t.name, t.source) for t in states] == [("grouped", :local), ("plain", :global)]
     @test states[1].cells == grouped

@@ -91,7 +91,7 @@ Item {
         color: "#409ece6a"
         border.color: "#9ece6a"
         border.width: 2
-        radius: 6
+        radius: Math.round(6 * windowProps.fontScale)
     }
 
     // The top left corner of block (0, 0) of the grid that `source` is in, in MpiTabView's coordinates, and the distance
@@ -227,7 +227,7 @@ Item {
 
     // Shown in place of the rank panes until the job has started. A failed launch keeps it.
     Text {
-        x: 24
+        x: Math.round(24 * windowProps.fontScale)
         width: mpiTab.width - 48
         y: (mpiTab.height - height) / 2
         visible: !mpiTab.mpiProps.panes
@@ -235,7 +235,7 @@ Item {
         wrapMode: Text.WordWrap
         horizontalAlignment: Text.AlignHCenter
         color: mpiTab.mpiProps.messageFailed ? "#f7768e" : "#c0caf5"
-        font.pixelSize: 16
+        font.pixelSize: Math.round(16 * windowProps.fontScale)
     }
 
     // Above the grid: the state of the job, and the button for the next step, which is Kill MPI while the
@@ -245,7 +245,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        height: 36
+        height: Math.round(36 * windowProps.fontScale)
         visible: mpiTab.mpiProps.panes
 
         // The command the ranks run, shown on hover over the bar. The bar has a height even when its note is empty.
@@ -262,7 +262,7 @@ Item {
             anchors.right: parent.right
             // Leaves room for the Reset view and Reset layout buttons (88 and 96 pixels wide) and for Kill MPI or
             // Restart MPI (at most 112 pixels wide), each with a gap of 12 pixels.
-            anchors.rightMargin: 332
+            anchors.rightMargin: Math.round(332 * windowProps.fontScale)
             anchors.verticalCenter: parent.verticalCenter
             // While the pane-number entry is open, the bar shows its prompt, and then the error of its last key.
             // Otherwise it shows the job's message, or else which ranks receive input while they are not all.
@@ -272,7 +272,7 @@ Item {
             elide: Text.ElideRight
             color: mpiTab.mpiProps.entryError !== "" || mpiTab.mpiProps.messageFailed
                 || mpiTab.mpiProps.status === "killed" ? "#f7768e" : "#a9b1d6"
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
         }
 
         // The buttons take no keyboard focus, so that the focus stays in a rank pane, where the shortcuts are read.
@@ -281,13 +281,13 @@ Item {
         Controls.Button {
             id: resetButton
             anchors.right: parent.right
-            anchors.rightMargin: 224
+            anchors.rightMargin: Math.round(224 * windowProps.fontScale)
             anchors.verticalCenter: parent.verticalCenter
             focusPolicy: Qt.NoFocus
             enabled: mpiTab.mpiProps.canReset
             text: "Reset view"
-            implicitWidth: 88
-            implicitHeight: 28
+            implicitWidth: Math.round(88 * windowProps.fontScale)
+            implicitHeight: Math.round(28 * windowProps.fontScale)
             onClicked: Julia.resetSelection(mpiTab.tabId)
 
             contentItem: Text {
@@ -295,10 +295,10 @@ Item {
                 color: resetButton.enabled ? "#c0caf5" : "#565f89"
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
-                font.pixelSize: 13
+                font.pixelSize: Math.round(13 * windowProps.fontScale)
             }
             background: Rectangle {
-                radius: 3
+                radius: Math.round(3 * windowProps.fontScale)
                 color: resetButton.enabled && resetButton.down ? "#1f2335" : resetButton.enabled ? "#292e42" : "#1f2335"
                 border.color: "#292e42"
             }
@@ -309,13 +309,13 @@ Item {
         Controls.Button {
             id: resetLayoutButton
             anchors.right: parent.right
-            anchors.rightMargin: 124
+            anchors.rightMargin: Math.round(124 * windowProps.fontScale)
             anchors.verticalCenter: parent.verticalCenter
             focusPolicy: Qt.NoFocus
             enabled: mpiTab.mpiProps.canResetLayout
             text: "Reset layout"
-            implicitWidth: 96
-            implicitHeight: 28
+            implicitWidth: Math.round(96 * windowProps.fontScale)
+            implicitHeight: Math.round(28 * windowProps.fontScale)
             onClicked: Julia.resetLayout(mpiTab.tabId)
 
             contentItem: Text {
@@ -323,10 +323,10 @@ Item {
                 color: resetLayoutButton.enabled ? "#c0caf5" : "#565f89"
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
-                font.pixelSize: 13
+                font.pixelSize: Math.round(13 * windowProps.fontScale)
             }
             background: Rectangle {
-                radius: 3
+                radius: Math.round(3 * windowProps.fontScale)
                 color: resetLayoutButton.enabled && resetLayoutButton.down ? "#1f2335"
                     : resetLayoutButton.enabled ? "#292e42" : "#1f2335"
                 border.color: "#292e42"
@@ -340,8 +340,8 @@ Item {
             visible: mpiTab.mpiProps.killable
             focusPolicy: Qt.NoFocus
             text: "Kill MPI"
-            implicitWidth: 96
-            implicitHeight: 28
+            implicitWidth: Math.round(96 * windowProps.fontScale)
+            implicitHeight: Math.round(28 * windowProps.fontScale)
             onClicked: killDialog.open()
 
             contentItem: Text {
@@ -349,10 +349,10 @@ Item {
                 color: "#c0caf5"
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
-                font.pixelSize: 13
+                font.pixelSize: Math.round(13 * windowProps.fontScale)
             }
             background: Rectangle {
-                radius: 3
+                radius: Math.round(3 * windowProps.fontScale)
                 color: killButton.down ? "#5c2531" : "#7a2e3f"
                 border.color: "#292e42"
             }
@@ -365,8 +365,8 @@ Item {
             visible: mpiTab.mpiProps.status === "killed" || mpiTab.mpiProps.status === "ended"
             focusPolicy: Qt.NoFocus
             text: "Restart MPI"
-            implicitWidth: 112
-            implicitHeight: 28
+            implicitWidth: Math.round(112 * windowProps.fontScale)
+            implicitHeight: Math.round(28 * windowProps.fontScale)
             onClicked: Julia.restartMpi(mpiTab.tabId)
 
             contentItem: Text {
@@ -374,10 +374,10 @@ Item {
                 color: "#c0caf5"
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
-                font.pixelSize: 13
+                font.pixelSize: Math.round(13 * windowProps.fontScale)
             }
             background: Rectangle {
-                radius: 3
+                radius: Math.round(3 * windowProps.fontScale)
                 color: restartButton.down ? "#1f2335" : "#292e42"
                 border.color: "#292e42"
             }
@@ -391,8 +391,8 @@ Item {
         anchors.bottom: parent.bottom
         visible: mpiTab.mpiProps.panes && !mpiTab.mpiProps.combined && !mpiTab.groupMode
         columns: mpiTab.mpiProps.single ? 1 : mpiTab.mpiProps.columns
-        rowSpacing: 8
-        columnSpacing: 8
+        rowSpacing: Math.round(8 * windowProps.fontScale)
+        columnSpacing: Math.round(8 * windowProps.fontScale)
         uniformCellWidths: true
         uniformCellHeights: true
 
@@ -442,8 +442,8 @@ Item {
         anchors.bottom: parent.bottom
         visible: mpiTab.visible && mpiTab.mpiProps.panes && mpiTab.groupMode
         columns: mpiTab.mpiProps.groupZoomed ? 1 : mpiTab.mpiProps.groupColumns
-        rowSpacing: 8
-        columnSpacing: 8
+        rowSpacing: Math.round(8 * windowProps.fontScale)
+        columnSpacing: Math.round(8 * windowProps.fontScale)
         uniformCellWidths: true
         uniformCellHeights: true
 

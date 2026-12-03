@@ -23,7 +23,7 @@ Rectangle {
     color: "#24283b"
     border.color: activeFocus ? "#7aa2f7" : "#3b4261"
     border.width: 2
-    radius: 4
+    radius: Math.round(4 * windowProps.fontScale)
     clip: true
 
     required property int tabId
@@ -34,7 +34,7 @@ Rectangle {
     // Rearranging (Julia.setRearranging), as for a rank pane (see Pane.qml). Julia moves and resizes the group, and the
     // owner passes the drop position on as `moveDropped`.
     property bool rearrangeable: false
-    property real gridSpacing: 8
+    property real gridSpacing: Math.round(8 * windowProps.fontScale)
     // The group's block in its grid, zero-based, and the number of rows and columns that it spans (see Julia.moveGroup).
     readonly property int gridRow: groupProps.gridRow || 0
     readonly property int gridColumn: groupProps.gridColumn || 0
@@ -66,7 +66,7 @@ Rectangle {
     TextMetrics {
         id: metrics
         font.family: "monospace"
-        font.pixelSize: 13
+        font.pixelSize: Math.round(13 * windowProps.fontScale)
         text: "MMMMMMMMMM"
     }
 
@@ -136,8 +136,8 @@ Rectangle {
     ListView {
         id: view
         anchors.fill: parent
-        anchors.margins: 6
-        anchors.topMargin: 32
+        anchors.margins: Math.round(6 * windowProps.fontScale)
+        anchors.topMargin: Math.round(32 * windowProps.fontScale)
         clip: true
         model: pane.rowModel
         boundsBehavior: Flickable.StopAtBounds
@@ -171,7 +171,7 @@ Rectangle {
             textFormat: Text.RichText
             wrapMode: Text.WrapAnywhere
             font.family: "monospace"
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
             color: "#c0caf5"
             verticalAlignment: Text.AlignTop
         }
@@ -201,9 +201,9 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.margins: 8
+        anchors.margins: Math.round(8 * windowProps.fontScale)
         height: bannerText.implicitHeight + 16
-        radius: 4
+        radius: Math.round(4 * windowProps.fontScale)
         color: "#292e42"
         border.color: "#e0af68"
         border.width: 1
@@ -211,11 +211,11 @@ Rectangle {
         Text {
             id: bannerText
             anchors.fill: parent
-            anchors.margins: 8
+            anchors.margins: Math.round(8 * windowProps.fontScale)
             text: pane.groupProps.endText
             wrapMode: Text.WordWrap
             color: "#c0caf5"
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
         }
     }
 
@@ -224,27 +224,27 @@ Rectangle {
     Text {
         id: titleText
         anchors.left: parent.left
-        anchors.leftMargin: 10
+        anchors.leftMargin: Math.round(10 * windowProps.fontScale)
         anchors.right: zoomButton.left
-        anchors.rightMargin: 8
+        anchors.rightMargin: Math.round(8 * windowProps.fontScale)
         anchors.top: parent.top
-        anchors.topMargin: 8
+        anchors.topMargin: Math.round(8 * windowProps.fontScale)
         text: pane.groupProps.label
         elide: Text.ElideRight
         color: "#a9b1d6"
-        font.pixelSize: 13
+        font.pixelSize: Math.round(13 * windowProps.fontScale)
     }
 
     Controls.Button {
         id: removeButton
         anchors.right: parent.right
-        anchors.rightMargin: 8
+        anchors.rightMargin: Math.round(8 * windowProps.fontScale)
         anchors.top: parent.top
-        anchors.topMargin: 6
+        anchors.topMargin: Math.round(6 * windowProps.fontScale)
         focusPolicy: Qt.NoFocus
         text: "Remove"
-        implicitWidth: 72
-        implicitHeight: 22
+        implicitWidth: Math.round(72 * windowProps.fontScale)
+        implicitHeight: Math.round(22 * windowProps.fontScale)
         onClicked: Julia.removeRankGroup(pane.tabId, pane.groupId)
 
         contentItem: Text {
@@ -252,10 +252,10 @@ Rectangle {
             color: "#c0caf5"
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
-            font.pixelSize: 12
+            font.pixelSize: Math.round(12 * windowProps.fontScale)
         }
         background: Rectangle {
-            radius: 3
+            radius: Math.round(3 * windowProps.fontScale)
             color: removeButton.down ? "#1f2335" : "#292e42"
             border.color: "#292e42"
         }
@@ -267,12 +267,12 @@ Rectangle {
         id: selectButton
         readonly property real side: removeButton.implicitHeight
         anchors.top: parent.top
-        anchors.topMargin: 6
+        anchors.topMargin: Math.round(6 * windowProps.fontScale)
         anchors.right: removeButton.left
-        anchors.rightMargin: 4
+        anchors.rightMargin: Math.round(4 * windowProps.fontScale)
         width: side
         height: side
-        radius: 3
+        radius: Math.round(3 * windowProps.fontScale)
         color: selectMouse.containsMouse ? "#3b4261" : "#cc1f2335"
         border.color: groupProps.selected ? "#7aa2f7" : "#a9b1d6"
         border.width: 1
@@ -282,7 +282,7 @@ Rectangle {
             visible: groupProps.selected
             anchors.centerIn: parent
             width: selectButton.side * 0.8
-            height: 2
+            height: Math.round(2 * windowProps.fontScale)
             color: "#7aa2f7"
             rotation: 45
         }
@@ -291,7 +291,7 @@ Rectangle {
             visible: groupProps.selected
             anchors.centerIn: parent
             width: selectButton.side * 0.8
-            height: 2
+            height: Math.round(2 * windowProps.fontScale)
             color: "#7aa2f7"
             rotation: -45
         }
@@ -318,12 +318,12 @@ Rectangle {
         readonly property real side: selectButton.side
         readonly property color ink: groupProps.zoomed ? "#7aa2f7" : "#a9b1d6"
         anchors.top: parent.top
-        anchors.topMargin: 6
+        anchors.topMargin: Math.round(6 * windowProps.fontScale)
         anchors.right: selectButton.left
-        anchors.rightMargin: 4
+        anchors.rightMargin: Math.round(4 * windowProps.fontScale)
         width: side
         height: side
-        radius: 3
+        radius: Math.round(3 * windowProps.fontScale)
         color: zoomMouse.containsMouse ? "#3b4261" : "#cc1f2335"
         border.color: ink
         border.width: 1
@@ -344,7 +344,7 @@ Rectangle {
             x: zoomButton.side * 0.73 - width / 2
             y: zoomButton.side * 0.73 - height / 2
             width: zoomButton.side * 0.34
-            height: 2
+            height: Math.round(2 * windowProps.fontScale)
             rotation: 45
             color: zoomButton.ink
         }

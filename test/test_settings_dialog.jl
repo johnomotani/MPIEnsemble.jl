@@ -23,9 +23,16 @@ function sd_locations(; with_project::Bool = true)
     return MPIEnsemble.Settings.Locations(global_file = global_file, project = chosen), root
 end
 
-sd_drafts(select, zoom, reset; reset_layout = "F4", local_flags = (false, false, false, false)) =
-    Dict{Symbol, Tuple{String, Bool}}(:select => (select, local_flags[1]), :zoom => (zoom, local_flags[2]),
+# The rows that the Shortcuts dialog sends: one line for each action, as its name, text and box, separated by tabs.
+# The four pane actions are given, and each window action is at its default and not stored for this project.
+function sd_drafts(select, zoom, reset; reset_layout = "F4", local_flags = (false, false, false, false))
+    drafts = Dict{Symbol, Tuple{String, Bool}}(:select => (select, local_flags[1]), :zoom => (zoom, local_flags[2]),
         :reset => (reset, local_flags[3]), :reset_layout => (reset_layout, get(local_flags, 4, false)))
+    for a in MPIEnsemble.Settings.WINDOW_ACTIONS
+        drafts[a] = (MPIEnsemble.Settings.DEFAULTS[a], false)
+    end
+    return join(["$a\t$text\t$(stored ? "true" : "false")" for (a, (text, stored)) in drafts], "\n")
+end
 
 # The exception that `f` throws, or `nothing` if it returns.
 function sd_thrown(f)
@@ -191,4 +198,13 @@ end
     @test win.props["sizeSource"] == "this project"
     @test win.props["windowWidth"] == 90
     @test win.props["windowHeight"] == 20
+end
+
+@testset "shortcuts dialog: the rows it sends must name every action once" begin
+    rows = sd_drafts("F5", "F2", "F3")
+    @test SD_GUI.shortcut_drafts(rows)[:select] == ("F5", false)
+    @test length(SD_GUI.shortcut_drafts(rows)) == length(MPIEnsemble.Settings.ACTIONS)
+    @test_throws ArgumentError SD_GUI.shortcut_drafts(join(split(rows, '\n')[2:end], '\n'))
+    @test_throws ArgumentError SD_GUI.shortcut_drafts(rows * "\nselect\tF9\ttrue")
+    @test_throws ArgumentError SD_GUI.shortcut_drafts(replace(rows, "select\t" => "bogus\t"))
 end

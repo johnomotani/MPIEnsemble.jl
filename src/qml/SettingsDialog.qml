@@ -11,6 +11,8 @@ import jlqml
 //
 // Reset removes this project's value of the action from the dialog, and the box is then unticked. The field shows the
 // value without the local layer, that is the global value or the built-in default. Nothing is written until OK.
+//
+// The dialog has a fixed size. Its rows scroll inside it when they do not fit.
 Controls.Dialog {
     id: dialog
 
@@ -19,12 +21,16 @@ Controls.Dialog {
 
     parent: Controls.Overlay.overlay
     anchors.centerIn: parent
-    width: 460
+    width: 700
+    height: 560
     padding: 16
     modal: true
     focus: true
     closePolicy: Controls.Popup.CloseOnEscape
     title: "Shortcuts"
+
+    // Every row of the dialog, in the order they are listed.
+    readonly property var shortcutRows: [selectRow, zoomRow, resetRow, resetLayoutRow, sepRow, combinedRow, addGroupRow, saveGroupRow, shortcutsRow, appearanceRow, rearrangeRow, saveLayoutRow, primaryRankRow]
 
     // Reads the settings files, and sets each row from the properties that Julia gives.
     onAboutToShow: {
@@ -33,6 +39,15 @@ Controls.Dialog {
         zoomRow.load(windowProps.shortcutZoom, windowProps.shortcutZoomLocal)
         resetRow.load(windowProps.shortcutResetView, windowProps.shortcutResetViewLocal)
         resetLayoutRow.load(windowProps.shortcutResetLayout, windowProps.shortcutResetLayoutLocal)
+        sepRow.load(windowProps.shortcutSeparatePanesMode, windowProps.shortcutSeparatePanesModeLocal)
+        combinedRow.load(windowProps.shortcutCombinedOutputMode, windowProps.shortcutCombinedOutputModeLocal)
+        addGroupRow.load(windowProps.shortcutAddGroupPane, windowProps.shortcutAddGroupPaneLocal)
+        saveGroupRow.load(windowProps.shortcutSaveGroupTemplate, windowProps.shortcutSaveGroupTemplateLocal)
+        shortcutsRow.load(windowProps.shortcutShortcutsDialog, windowProps.shortcutShortcutsDialogLocal)
+        appearanceRow.load(windowProps.shortcutAppearanceDialog, windowProps.shortcutAppearanceDialogLocal)
+        rearrangeRow.load(windowProps.shortcutRearrangePanes, windowProps.shortcutRearrangePanesLocal)
+        saveLayoutRow.load(windowProps.shortcutSaveLayoutTemplate, windowProps.shortcutSaveLayoutTemplateLocal)
+        primaryRankRow.load(windowProps.shortcutPrimaryRank, windowProps.shortcutPrimaryRankLocal)
         selectRow.focusField()
     }
 
@@ -44,8 +59,9 @@ Controls.Dialog {
     }
 
     function confirm() {
-        const error = Julia.applyShortcuts(selectRow.text, selectRow.local, zoomRow.text, zoomRow.local,
-            resetRow.text, resetRow.local, resetLayoutRow.text, resetLayoutRow.local)
+        // One line for each action: its name, its text and whether it is stored for this project.
+        const rows = dialog.shortcutRows.map(r => r.action + "\t" + r.text + "\t" + (r.local ? "true" : "false"))
+        const error = Julia.applyShortcuts(rows.join("\n"))
         if (error === "")
             dialog.accept()
         else
@@ -92,12 +108,14 @@ Controls.Dialog {
         }
     }
 
-    // One action: its label, its field, a Reset button, the box that stores the shortcut for this project only, and a
-    // note of where the current value comes from. The field is read-only: while it has the keyboard focus, a key press
-    // fills it with the shortcut for that key (Julia.captureShortcut). `inheritedValue` is the value without the local
-    // layer, which Reset restores. `source` is the note that Julia gives, such as "built-in default".
+    // One action: its label, its field, a Reset button and the box that stores the shortcut for this project only, on
+    // one line, and below them a note of where the current value comes from. The field is read-only: while it has the
+    // keyboard focus, a key press fills it with the shortcut for that key (Julia.captureShortcut). `inheritedValue` is
+    // the value without the local layer, which Reset restores. `source` is the note that Julia gives, such as
+    // "built-in default".
     component ShortcutRow: Column {
         id: row
+        required property string action
         required property string label
         required property string source
         required property string inheritedValue
@@ -145,7 +163,7 @@ Controls.Dialog {
             spacing: 8
 
             Text {
-                width: 64
+                width: 150
                 height: 30
                 text: row.label
                 color: "#c0caf5"
@@ -155,7 +173,7 @@ Controls.Dialog {
 
             Controls.TextField {
                 id: field
-                width: 150
+                width: 160
                 height: 30
                 readOnly: true
                 color: "#c0caf5"
@@ -178,36 +196,37 @@ Controls.Dialog {
                     localBox.checked = false
                 }
             }
-        }
 
-        Controls.CheckBox {
-            id: localBox
-            enabled: windowProps.localAvailable
-            text: "Store for this project only"
+            Controls.CheckBox {
+                id: localBox
+                height: 30
+                enabled: windowProps.localAvailable
+                text: "Store for this project only"
 
-            indicator: Rectangle {
-                x: localBox.leftPadding
-                y: (localBox.height - height) / 2
-                implicitWidth: 16
-                implicitHeight: 16
-                radius: 3
-                color: "#16161e"
-                border.color: localBox.checked ? "#7aa2f7" : "#565f89"
+                indicator: Rectangle {
+                    x: localBox.leftPadding
+                    y: (localBox.height - height) / 2
+                    implicitWidth: 16
+                    implicitHeight: 16
+                    radius: 3
+                    color: "#16161e"
+                    border.color: localBox.checked ? "#7aa2f7" : "#565f89"
 
-                Text {
-                    anchors.centerIn: parent
-                    text: "✓"
-                    color: "#7aa2f7"
-                    font.pixelSize: 12
-                    visible: localBox.checked
+                    Text {
+                        anchors.centerIn: parent
+                        text: "✓"
+                        color: "#7aa2f7"
+                        font.pixelSize: 12
+                        visible: localBox.checked
+                    }
                 }
-            }
-            contentItem: Text {
-                leftPadding: localBox.indicator.width + 8
-                text: localBox.text
-                color: localBox.enabled ? "#c0caf5" : "#565f89"
-                verticalAlignment: Text.AlignVCenter
-                font.pixelSize: 13
+                contentItem: Text {
+                    leftPadding: localBox.indicator.width + 8
+                    text: localBox.text
+                    color: localBox.enabled ? "#c0caf5" : "#565f89"
+                    verticalAlignment: Text.AlignVCenter
+                    font.pixelSize: 13
+                }
             }
         }
 
@@ -218,70 +237,174 @@ Controls.Dialog {
         }
     }
 
-    contentItem: Column {
-        width: dialog.availableWidth
-        spacing: 14
+    // The rows and the notes scroll when they are taller than the dialog. The vertical bar takes 16 pixels, so the
+    // column is narrower than the scroll view by that amount.
+    contentItem: Controls.ScrollView {
+        id: scroll
+        clip: true
 
-        // The forms that a shortcut can be written in (see parse_shortcut in Settings.jl).
-        Text {
-            width: parent.width
-            text: "Click a field and press the shortcut, for example F2, Ctrl+A or Ctrl+Meta+B."
-            wrapMode: Text.WordWrap
-            color: "#a9b1d6"
-            font.pixelSize: 12
+        // The bar is placed on the right edge, beside the viewport, and is as tall as the viewport.
+        Controls.ScrollBar.vertical: Controls.ScrollBar {
+            x: scroll.width - width
+            y: 0
+            height: scroll.availableHeight
+            contentItem: Rectangle {
+                implicitWidth: 8
+                radius: 4
+                color: "#565f89"
+            }
         }
 
-        ShortcutRow {
-            id: selectRow
-            width: parent.width
-            label: "Select"
-            source: windowProps.shortcutSelectSource
-            inheritedValue: windowProps.shortcutSelectInherited
-        }
+        Column {
+            width: scroll.availableWidth - 16
+            spacing: 14
 
-        ShortcutRow {
-            id: zoomRow
-            width: parent.width
-            label: "Zoom"
-            source: windowProps.shortcutZoomSource
-            inheritedValue: windowProps.shortcutZoomInherited
-        }
+            // The forms that a shortcut can be written in (see parse_shortcut in Settings.jl).
+            Text {
+                width: parent.width
+                text: "Click a field and press the shortcut, for example F2, Ctrl+A or Ctrl+Meta+B."
+                wrapMode: Text.WordWrap
+                color: "#a9b1d6"
+                font.pixelSize: 12
+            }
 
-        ShortcutRow {
-            id: resetRow
-            width: parent.width
-            label: "Reset view"
-            source: windowProps.shortcutResetViewSource
-            inheritedValue: windowProps.shortcutResetViewInherited
-        }
+            ShortcutRow {
+                id: selectRow
+                width: parent.width
+                action: "select"
+                label: "Select"
+                source: windowProps.shortcutSelectSource
+                inheritedValue: windowProps.shortcutSelectInherited
+            }
 
-        ShortcutRow {
-            id: resetLayoutRow
-            width: parent.width
-            label: "Reset layout"
-            source: windowProps.shortcutResetLayoutSource
-            inheritedValue: windowProps.shortcutResetLayoutInherited
-        }
+            ShortcutRow {
+                id: zoomRow
+                width: parent.width
+                action: "zoom"
+                label: "Zoom"
+                source: windowProps.shortcutZoomSource
+                inheritedValue: windowProps.shortcutZoomInherited
+            }
 
-        // Where the local values are kept and which rule chose the project, or why they cannot be stored.
-        Text {
-            width: parent.width
-            text: windowProps.localAvailable ? "Local settings file: " + windowProps.localFile +
-                " (" + windowProps.localRule + ")" :
-                "Store for this project only is not available: " + windowProps.localReason
-            color: "#a9b1d6"
-            font.pixelSize: 12
-            // A file name has no spaces, so it is broken anywhere; a reason is broken between words.
-            wrapMode: windowProps.localAvailable ? Text.WrapAnywhere : Text.WordWrap
-        }
+            ShortcutRow {
+                id: resetRow
+                width: parent.width
+                action: "reset"
+                label: "Reset view"
+                source: windowProps.shortcutResetViewSource
+                inheritedValue: windowProps.shortcutResetViewInherited
+            }
 
-        Text {
-            width: parent.width
-            visible: dialog.errorText !== ""
-            text: dialog.errorText
-            color: "#f7768e"
-            font.pixelSize: 13
-            wrapMode: Text.WordWrap
+            ShortcutRow {
+                id: resetLayoutRow
+                width: parent.width
+                action: "reset_layout"
+                label: "Reset layout"
+                source: windowProps.shortcutResetLayoutSource
+                inheritedValue: windowProps.shortcutResetLayoutInherited
+            }
+
+            ShortcutRow {
+                id: sepRow
+                width: parent.width
+                action: "separate"
+                label: "Separate panes mode"
+                source: windowProps.shortcutSeparatePanesModeSource
+                inheritedValue: windowProps.shortcutSeparatePanesModeInherited
+            }
+
+            ShortcutRow {
+                id: combinedRow
+                width: parent.width
+                action: "combined"
+                label: "Combined output mode"
+                source: windowProps.shortcutCombinedOutputModeSource
+                inheritedValue: windowProps.shortcutCombinedOutputModeInherited
+            }
+
+            ShortcutRow {
+                id: addGroupRow
+                width: parent.width
+                action: "add_group"
+                label: "Add group pane"
+                source: windowProps.shortcutAddGroupPaneSource
+                inheritedValue: windowProps.shortcutAddGroupPaneInherited
+            }
+
+            ShortcutRow {
+                id: saveGroupRow
+                width: parent.width
+                action: "save_group_template"
+                label: "Save group template"
+                source: windowProps.shortcutSaveGroupTemplateSource
+                inheritedValue: windowProps.shortcutSaveGroupTemplateInherited
+            }
+
+            ShortcutRow {
+                id: shortcutsRow
+                width: parent.width
+                action: "shortcuts_dialog"
+                label: "Shortcuts dialog"
+                source: windowProps.shortcutShortcutsDialogSource
+                inheritedValue: windowProps.shortcutShortcutsDialogInherited
+            }
+
+            ShortcutRow {
+                id: appearanceRow
+                width: parent.width
+                action: "appearance_dialog"
+                label: "Appearance dialog"
+                source: windowProps.shortcutAppearanceDialogSource
+                inheritedValue: windowProps.shortcutAppearanceDialogInherited
+            }
+
+            ShortcutRow {
+                id: rearrangeRow
+                width: parent.width
+                action: "rearrange_mode"
+                label: "Rearrange panes"
+                source: windowProps.shortcutRearrangePanesSource
+                inheritedValue: windowProps.shortcutRearrangePanesInherited
+            }
+
+            ShortcutRow {
+                id: saveLayoutRow
+                width: parent.width
+                action: "save_layout"
+                label: "Save layout template"
+                source: windowProps.shortcutSaveLayoutTemplateSource
+                inheritedValue: windowProps.shortcutSaveLayoutTemplateInherited
+            }
+
+            ShortcutRow {
+                id: primaryRankRow
+                width: parent.width
+                action: "primary_rank"
+                label: "Primary rank"
+                source: windowProps.shortcutPrimaryRankSource
+                inheritedValue: windowProps.shortcutPrimaryRankInherited
+            }
+
+            // Where the local values are kept and which rule chose the project, or why they cannot be stored.
+            Text {
+                width: parent.width
+                text: windowProps.localAvailable ? "Local settings file: " + windowProps.localFile +
+                    " (" + windowProps.localRule + ")" :
+                    "Store for this project only is not available: " + windowProps.localReason
+                color: "#a9b1d6"
+                font.pixelSize: 12
+                // A file name has no spaces, so it is broken anywhere; a reason is broken between words.
+                wrapMode: windowProps.localAvailable ? Text.WrapAnywhere : Text.WordWrap
+            }
+
+            Text {
+                width: parent.width
+                visible: dialog.errorText !== ""
+                text: dialog.errorText
+                color: "#f7768e"
+                font.pixelSize: 13
+                wrapMode: Text.WordWrap
+            }
         }
     }
 

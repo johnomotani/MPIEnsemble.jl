@@ -682,12 +682,8 @@ function register_functions!(win::WindowState)
     QML.qmlfunction("openShortcuts", () -> guarded(() -> shortcut_dialog_open!(win), win, "unexpected error"))
     QML.qmlfunction("captureShortcut", (key, modifiers) ->
         guarded(() -> capture_key_result(key, modifiers), win, "error:unexpected error"))
-    QML.qmlfunction("applyShortcuts", (select, select_local, zoom, zoom_local, reset, reset_local, reset_layout,
-            reset_layout_local) -> guarded(() -> shortcut_dialog_apply!(win, Dict{Symbol, Tuple{String, Bool}}(
-            :select => (String(select), Bool(select_local)),
-            :zoom => (String(zoom), Bool(zoom_local)),
-            :reset => (String(reset), Bool(reset_local)),
-            :reset_layout => (String(reset_layout), Bool(reset_layout_local)))), win, "unexpected error"))
+    QML.qmlfunction("applyShortcuts", rows -> guarded(() -> shortcut_dialog_apply!(win, String(rows)), win,
+        "unexpected error"))
     QML.qmlfunction("addRankGroup", (id, text) -> guarded(
         () -> add_rank_group!(win, Int(id), String(text)), win, "unexpected error"))
     QML.qmlfunction("groupKey", (id, group_id, key, text, modifiers) -> guarded(
@@ -2691,15 +2687,34 @@ end
 # Called from the Shortcuts dialog's OK button, with the text and the local box of each action (see
 # `Settings.apply_shortcuts`). Returns the error for the dialog, or "" when the shortcuts were stored. Nothing is
 # written when the dialog's values are invalid.
-function shortcut_dialog_apply!(win::WindowState, drafts)
+function shortcut_dialog_apply!(win::WindowState, rows::AbstractString)
     try
-        win.shortcuts = Settings.apply_shortcuts(win.locations, drafts)
+        win.shortcuts = Settings.apply_shortcuts(win.locations, shortcut_drafts(rows))
     catch err
         (err isa ArgumentError || err isa Settings.SettingsError) || rethrow()
         return err.msg
     end
     sync_shortcut_props!(win)
     return ""
+end
+
+# The drafts of the Shortcuts dialog for `Settings.apply_shortcuts`, from its rows: one line for each action, as the
+# action's name, its text and "true" or "false" for whether it is stored for this project, separated by tabs. Throws
+# `ArgumentError` for a line of another form, or when the rows do not give every action once.
+function shortcut_drafts(rows::AbstractString)
+    drafts = Dict{Symbol, Tuple{String, Bool}}()
+    for line in split(rows, '\n'; keepempty = false)
+        fields = split(line, '\t')
+        length(fields) == 3 && fields[3] in ("true", "false") ||
+            throw(ArgumentError("the shortcut row $(repr(line)) is not an action, a shortcut and a box"))
+        action = Symbol(fields[1])
+        action in Settings.ACTIONS || throw(ArgumentError("unknown shortcut action $(repr(fields[1]))"))
+        haskey(drafts, action) && throw(ArgumentError("the shortcut $(repr(fields[1])) is given twice"))
+        drafts[action] = (String(fields[2]), fields[3] == "true")
+    end
+    Set(keys(drafts)) == Set(Settings.ACTIONS) ||
+        throw(ArgumentError("the shortcut rows do not give every action"))
+    return drafts
 end
 
 # Load the appearance settings into `win`, and set the properties that QML reads. A settings file that cannot be read,

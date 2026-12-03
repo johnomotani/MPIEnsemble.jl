@@ -215,8 +215,8 @@ end
     locations = ap_locations(root)
     AP.apply_appearance(locations; maximise = false, maximise_local = false, width = "100", height = "30",
         size_local = false, default_tab = "separate", default_tab_local = false)
-    AP.apply_shortcuts(locations, Dict(:select => ("F5", false), :zoom => ("F2", false), :reset => ("F3", false),
-        :reset_layout => ("F4", false)))
+    AP.apply_shortcuts(locations, merge(Dict(:select => ("F5", false), :zoom => ("F2", false), :reset => ("F3", false),
+        :reset_layout => ("F4", false)), Dict(a => (AP.DEFAULTS[a], false) for a in AP.WINDOW_ACTIONS)))
     data = TOML.parsefile(ap_global(root))
     @test data["appearance"] == Dict("maximise_window" => false, "window_width" => 100, "window_height" => 30)
     @test data["shortcuts"] == Dict("select" => "F5")

@@ -28,10 +28,21 @@ export capture_shortcut, shortcut_action, Locations, LocalProject, ShortcutState
 # The name of the package. Its table in LocalPreferences.toml is `[MPIEnsemble]`.
 const PACKAGE_NAME = "MPIEnsemble"
 
-# The actions that have a shortcut, in the order that the dialog lists them.
-const ACTIONS = (:select, :zoom, :reset, :reset_layout)
-const LABELS = Dict(:select => "Select", :zoom => "Zoom", :reset => "Reset view", :reset_layout => "Reset layout")
-const DEFAULTS = Dict(:select => "F1", :zoom => "F2", :reset => "F3", :reset_layout => "F4")
+# The actions that have a shortcut, in the order that the dialog lists them. The pane actions act on the focused MPI pane
+# (see `shortcut_action`); the window actions are menu items, whose shortcut is the menu item's own (see `Main.qml`).
+const PANE_ACTIONS = (:select, :zoom, :reset, :reset_layout)
+const WINDOW_ACTIONS = (:separate, :combined, :add_group, :save_group_template, :shortcuts_dialog, :appearance_dialog,
+    :rearrange_mode, :save_layout, :primary_rank)
+const ACTIONS = (PANE_ACTIONS..., WINDOW_ACTIONS...)
+const LABELS = Dict(:select => "Select", :zoom => "Zoom", :reset => "Reset view", :reset_layout => "Reset layout",
+    :separate => "Separate panes mode", :combined => "Combined output mode", :add_group => "Add group pane",
+    :save_group_template => "Save group template", :shortcuts_dialog => "Shortcuts dialog",
+    :appearance_dialog => "Appearance dialog", :rearrange_mode => "Rearrange panes",
+    :save_layout => "Save layout template", :primary_rank => "Primary rank")
+const DEFAULTS = Dict(:select => "F1", :zoom => "F2", :reset => "F3", :reset_layout => "F4",
+    :separate => "Ctrl+1", :combined => "Ctrl+2", :add_group => "Ctrl+G", :save_group_template => "Ctrl+Shift+G",
+    :shortcuts_dialog => "Ctrl+Shift+S", :appearance_dialog => "Ctrl+Shift+A", :rearrange_mode => "Ctrl+R",
+    :save_layout => "Ctrl+Shift+L", :primary_rank => "Ctrl+Shift+P")
 
 const GLOBAL_FILE_NAME = "mpiensemble.toml"
 const GLOBAL_TABLE = "shortcuts"
@@ -364,7 +375,7 @@ function shortcut_action(key::Integer, modifiers::Integer, shortcuts)
         return nothing
     end
     text = shortcut_text(token, m)
-    for a in ACTIONS
+    for a in PANE_ACTIONS
         shortcuts[a].value == text && return a
     end
     return nothing

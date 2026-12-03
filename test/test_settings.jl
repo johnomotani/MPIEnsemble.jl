@@ -45,12 +45,15 @@ function st_locations(root; project = nothing)
     return ST.Locations(global_file = st_global(root), project = chosen)
 end
 
-st_values(states) = Dict(a => st.value for (a, st) in states)
+# The values of the pane actions, which the tests below give in full.
+st_values(states) = Dict(a => st.value for (a, st) in states if a in ST.PANE_ACTIONS)
 
-# The drafts that the dialog sends: every action with its text and the local box.
-st_drafts(select, zoom, reset; reset_layout = "F4", local_flags = (false, false, false, false)) = Dict(
+# The drafts that the dialog sends for every action: the four pane actions as given, and each window action at its default
+# and not stored for this project.
+st_drafts(select, zoom, reset; reset_layout = "F4", local_flags = (false, false, false, false)) = merge(Dict(
     :select => (select, local_flags[1]), :zoom => (zoom, local_flags[2]), :reset => (reset, local_flags[3]),
-    :reset_layout => (reset_layout, get(local_flags, 4, false)))
+    :reset_layout => (reset_layout, get(local_flags, 4, false))),
+    Dict(a => (ST.DEFAULTS[a], false) for a in ST.WINDOW_ACTIONS))
 
 @testset "settings: the built-in defaults are F1 to F4, and no file is created" begin
     root = st_root()
@@ -177,10 +180,10 @@ end
     root = st_root()
     project = st_project(joinpath(root, "project"))
     mkpath(dirname(st_global(root)))
-    write(st_global(root), "[shortcuts]\nzoom = \"Alt-Z\"\nreset = \"Ctrl-R\"\n")
+    write(st_global(root), "[shortcuts]\nzoom = \"Alt-Z\"\nreset = \"Ctrl-T\"\n")
     write(joinpath(root, "project", "LocalPreferences.toml"), "[MPIEnsemble]\nshortcut_zoom = \"Shift-F6\"\n")
     states = ST.load_shortcuts(st_locations(root; project))
-    @test st_values(states) == Dict(:select => "F1", :zoom => "Shift+F6", :reset => "Ctrl+R", :reset_layout => "F4")
+    @test st_values(states) == Dict(:select => "F1", :zoom => "Shift+F6", :reset => "Ctrl+T", :reset_layout => "F4")
     @test [states[a].source for a in (:select, :zoom, :reset)] == [:default, :local, :global]
 end
 
@@ -190,7 +193,7 @@ end
     write(st_global(root), "[shortcuts]\nselct = \"F5\"\n")
     err = st_thrown(() -> ST.load_shortcuts(st_locations(root)))
     @test err isa ST.SettingsError
-    @test err.msg == "$(st_global(root)): key shortcuts.selct is not a shortcut; valid keys: select, zoom, reset, reset_layout"
+    @test err.msg == "$(st_global(root)): key shortcuts.selct is not a shortcut; valid keys: select, zoom, reset, reset_layout, separate, combined, add_group, save_group_template, shortcuts_dialog, appearance_dialog, rearrange_mode, save_layout, primary_rank"
     @test err == st_thrown(() -> ST.apply_shortcuts(st_locations(root), st_drafts("F5", "F2", "F3")))
     @test read(st_global(root), String) == "[shortcuts]\nselct = \"F5\"\n"
 end
@@ -203,7 +206,9 @@ end
     err = st_thrown(() -> ST.load_shortcuts(st_locations(root; project)))
     @test err isa ST.SettingsError
     @test err.msg == "$file: key MPIEnsemble.shortcut_bogus is not a shortcut setting; " *
-        "valid keys: shortcut_select, shortcut_zoom, shortcut_reset, shortcut_reset_layout"
+        "valid keys: shortcut_select, shortcut_zoom, shortcut_reset, shortcut_reset_layout, shortcut_separate, " *
+        "shortcut_combined, shortcut_add_group, shortcut_save_group_template, shortcut_shortcuts_dialog, " *
+        "shortcut_appearance_dialog, shortcut_rearrange_mode, shortcut_save_layout, shortcut_primary_rank"
     # Other keys of the package's table are not shortcuts, so they are not an error.
     write(file, "[MPIEnsemble]\nother_pref = 1\nshortcut_zoom = \"F7\"\n")
     @test ST.load_shortcuts(st_locations(root; project))[:zoom].value == "F7"

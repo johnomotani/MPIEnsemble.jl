@@ -106,6 +106,61 @@ Controls.ApplicationWindow {
         id: appearanceDialog
     }
 
+    // The keyboard shortcuts of the window's actions, which are the menu items' shortcuts (see MenuEntry). Each does what
+    // its menu item does, and is enabled as the item is.
+    Shortcut {
+        sequence: windowProps.shortcutSeparatePanesMode
+        context: Qt.ApplicationShortcut
+        enabled: windowProps.modeEnabled
+        onActivated: Julia.setMode(win.selectedId, "separate")
+    }
+    Shortcut {
+        sequence: windowProps.shortcutCombinedOutputMode
+        context: Qt.ApplicationShortcut
+        enabled: windowProps.modeEnabled
+        onActivated: Julia.setMode(win.selectedId, "combined")
+    }
+    Shortcut {
+        sequence: windowProps.shortcutPrimaryRank
+        context: Qt.ApplicationShortcut
+        enabled: windowProps.modeEnabled
+        onActivated: primaryRankDialog.open()
+    }
+    Shortcut {
+        sequence: windowProps.shortcutAddGroupPane
+        context: Qt.ApplicationShortcut
+        enabled: windowProps.modeEnabled
+        onActivated: rankGroupDialog.open()
+    }
+    Shortcut {
+        sequence: windowProps.shortcutSaveGroupTemplate
+        context: Qt.ApplicationShortcut
+        enabled: windowProps.modeEnabled && windowProps.hasGroups
+        onActivated: saveGroupTemplateDialog.open()
+    }
+    Shortcut {
+        sequence: windowProps.shortcutShortcutsDialog
+        context: Qt.ApplicationShortcut
+        onActivated: settingsDialog.open()
+    }
+    Shortcut {
+        sequence: windowProps.shortcutAppearanceDialog
+        context: Qt.ApplicationShortcut
+        onActivated: appearanceDialog.open()
+    }
+    Shortcut {
+        sequence: windowProps.shortcutRearrangePanes
+        context: Qt.ApplicationShortcut
+        enabled: windowProps.modeEnabled && windowProps.mode !== "combined"
+        onActivated: Julia.setRearranging(win.selectedId, !windowProps.rearranging)
+    }
+    Shortcut {
+        sequence: windowProps.shortcutSaveLayoutTemplate
+        context: Qt.ApplicationShortcut
+        enabled: windowProps.modeEnabled
+        onActivated: saveLayoutTemplateDialog.open()
+    }
+
     // The metrics of the monospace font that the panes use (see Pane.qml), which convert the window size in characters
     // to pixels.
     TextMetrics {
@@ -130,27 +185,62 @@ Controls.ApplicationWindow {
     }
 
     // A menu in the dark palette. Its items, including the titles of its submenus, are MenuEntry items.
+    // Qt does not widen a menu when its items' widths change after it is built, so the menu takes the width of its
+    // widest item each time it is about to show.
     component DarkMenu: Controls.Menu {
         delegate: MenuEntry {}
+        onAboutToShow: {
+            let w = 0
+            for (let i = 0; i < count; ++i)
+                w = Math.max(w, itemAt(i).implicitWidth)
+            implicitWidth = w
+        }
         background: Rectangle {
-            implicitWidth: 180
             color: "#1f2335"
             border.color: "#292e42"
         }
     }
 
     // An item of a menu. An item that is not available is drawn in a dimmer grey that stays readable.
+    // A menu item. `shortcut` is the key sequence that triggers the item, shown on the right; the root's Shortcut
+    // elements trigger it (see below), since a menu's items exist only while the menu is open.
     component MenuEntry: Controls.MenuItem {
         id: entry
         property color textColor: "#c0caf5"
+        property string shortcut: ""
 
-        contentItem: Text {
-            leftPadding: entry.checkable ? 28 : 12
-            rightPadding: 12
-            verticalAlignment: Text.AlignVCenter
-            text: entry.text
-            color: entry.enabled ? entry.textColor : "#737aa2"
+        // The width of the label and the shortcut, measured as text so that the item is wide enough for both.
+        TextMetrics {
+            id: labelMetrics
             font.pixelSize: 13
+            text: entry.text
+        }
+        TextMetrics {
+            id: keysMetrics
+            font.pixelSize: 12
+            text: entry.shortcut
+        }
+        implicitWidth: labelMetrics.advanceWidth + keysMetrics.advanceWidth + (entry.checkable ? 28 : 12) + 36
+
+        contentItem: Item {
+            Text {
+                id: label
+                anchors.left: parent.left
+                anchors.leftMargin: entry.checkable ? 28 : 12
+                anchors.verticalCenter: parent.verticalCenter
+                text: entry.text
+                color: entry.enabled ? entry.textColor : "#737aa2"
+                font.pixelSize: 13
+            }
+            Text {
+                id: keys
+                anchors.right: parent.right
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                text: entry.shortcut
+                color: "#a9b1d6"
+                font.pixelSize: 12
+            }
         }
         background: Rectangle {
             implicitHeight: 28
@@ -197,11 +287,13 @@ Controls.ApplicationWindow {
 
             MenuEntry {
                 text: "Shortcuts..."
+                shortcut: windowProps.shortcutShortcutsDialog
                 onTriggered: settingsDialog.open()
             }
 
             MenuEntry {
                 text: "Appearance..."
+                shortcut: windowProps.shortcutAppearanceDialog
                 onTriggered: appearanceDialog.open()
             }
         }
@@ -213,6 +305,7 @@ Controls.ApplicationWindow {
 
             MenuEntry {
                 text: "Separate panes"
+                shortcut: windowProps.shortcutSeparatePanesMode
                 checkable: true
                 enabled: windowProps.modeEnabled
                 checked: windowProps.mode === "separate"
@@ -223,6 +316,7 @@ Controls.ApplicationWindow {
             }
             MenuEntry {
                 text: "Combined output"
+                shortcut: windowProps.shortcutCombinedOutputMode
                 checkable: true
                 enabled: windowProps.modeEnabled
                 checked: windowProps.mode === "combined"
@@ -234,6 +328,7 @@ Controls.ApplicationWindow {
             Controls.MenuSeparator {}
             MenuEntry {
                 text: "Primary rank (" + windowProps.primaryRank + ")..."
+                shortcut: windowProps.shortcutPrimaryRank
                 enabled: windowProps.modeEnabled
                 onTriggered: primaryRankDialog.open()
             }
@@ -250,12 +345,14 @@ Controls.ApplicationWindow {
             }
             MenuEntry {
                 text: "Add group pane..."
+                shortcut: windowProps.shortcutAddGroupPane
                 enabled: windowProps.modeEnabled
                 onTriggered: rankGroupDialog.open()
             }
             Controls.MenuSeparator {}
             MenuEntry {
                 text: "Save group template..."
+                shortcut: windowProps.shortcutSaveGroupTemplate
                 enabled: windowProps.modeEnabled && windowProps.hasGroups
                 onTriggered: saveGroupTemplateDialog.open()
             }
@@ -312,6 +409,7 @@ Controls.ApplicationWindow {
 
             MenuEntry {
                 text: "Rearrange panes"
+                shortcut: windowProps.shortcutRearrangePanes
                 checkable: true
                 enabled: windowProps.modeEnabled && windowProps.mode !== "combined"
                 checked: windowProps.rearranging
@@ -323,6 +421,7 @@ Controls.ApplicationWindow {
             Controls.MenuSeparator {}
             MenuEntry {
                 text: "Save layout template..."
+                shortcut: windowProps.shortcutSaveLayoutTemplate
                 enabled: windowProps.modeEnabled
                 onTriggered: saveLayoutTemplateDialog.open()
             }

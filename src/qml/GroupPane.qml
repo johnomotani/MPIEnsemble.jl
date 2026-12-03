@@ -11,7 +11,8 @@ import jlqml
 // Julia.toggleGroupZoom. The Select and Zoom shortcuts, and the pane-number entry that follows them, act on the group
 // pane whose number is typed (Julia.groupShortcutKey). The Remove button takes the group out of the tab
 // (Julia.removeRankGroup), and the remaining group panes are then renumbered from 0. The pane does not report its
-// size: the ranks keep the size of their own panes.
+// size: the ranks keep the size of their own panes. While one of its ranks has ended, a banner at the bottom of the
+// output says how they ended (`groupProps.endText`, which Gui.jl sets).
 //
 // The pane holds keyboard focus when it is clicked or when its tab gives it the focus. While `following` the view stays
 // at the end of the output; scrolling away from the end stops it, and scrolling back to the end, or sending a key,
@@ -110,6 +111,12 @@ Rectangle {
         boundsBehavior: Flickable.StopAtBounds
         property bool syncing: false
 
+        // Below the last row, space for the banner, which covers the bottom of the view (see CombinedPane.qml).
+        footer: Item {
+            width: view.width
+            height: endBanner.visible ? endBanner.height + endBanner.anchors.margins : 0
+        }
+
         // The view stays at the end while following, whenever the rows or their heights change.
         onContentHeightChanged: {
             if (pane.following)
@@ -145,6 +152,31 @@ Rectangle {
         onPressed: function (mouse) {
             pane.takeFocus()
             mouse.accepted = false
+        }
+    }
+
+    // Shown while one of the ranks of the group has ended, over the bottom of the output (see CombinedPane.qml).
+    Rectangle {
+        id: endBanner
+        visible: pane.groupProps.endText !== ""
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: 8
+        height: bannerText.implicitHeight + 16
+        radius: 4
+        color: "#292e42"
+        border.color: "#e0af68"
+        border.width: 1
+
+        Text {
+            id: bannerText
+            anchors.fill: parent
+            anchors.margins: 8
+            text: pane.groupProps.endText
+            wrapMode: Text.WordWrap
+            color: "#c0caf5"
+            font.pixelSize: 13
         }
     }
 

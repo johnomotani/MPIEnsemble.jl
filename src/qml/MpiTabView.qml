@@ -312,5 +312,6 @@ Item {
         tabId: mpiTab.tabId
         rowModel: mpiTab.combinedModel
         title: mpiTab.mpiProps.combinedTitle
+        endText: mpiTab.mpiProps.combinedEndText
     }
 }

@@ -98,6 +98,7 @@ function RankGroup(id::Int, title::String, ranks::Vector{Int}, spec::String)
     props["label"] = ""
     props["selected"] = false
     props["zoomed"] = false
+    props["endText"] = ""
     return RankGroup(id, title, ranks, spec, row_model(), nothing, UInt64[], props)
 end
 
@@ -193,6 +194,7 @@ function MpiTab(nranks::Int, command::Vector{String} = String[])
     props["canReset"] = false
     props["combined"] = false
     props["combinedTitle"] = ""
+    props["combinedEndText"] = ""
     props["groupMode"] = false
     props["groupZoomed"] = false
     group_list = QML.JuliaItemModel(RankGroup[], false)
@@ -372,7 +374,7 @@ function sync_props!(view::TabView)
     thumb_top, thumb_size = scrollbar_state(pane)
     thumb_top == p["thumbTop"] || (p["thumbTop"] = thumb_top)
     thumb_size == p["thumbSize"] || (p["thumbSize"] = thumb_size)
-    ended = view.failure !== nothing || view.killed || has_ended(st.repl)
+    ended = rank_ended(view)
     ended == p["ended"] || (p["ended"] = ended)
     exit_text = ended ? end_text(view) : ""
     exit_text == p["exitText"] || (p["exitText"] = exit_text)
@@ -383,16 +385,46 @@ function sync_props!(view::TabView)
     return nothing
 end
 
-# The text of the prompt at the bottom of an ended pane. A rank cannot be restarted on its own, so its
-# text says that its whole job must restart. A rank whose connection failed says so instead, and a rank
-# whose job was killed says that.
+# Whether a rank's pane has ended: its connection failed, its job was killed, or its command has exited.
+rank_ended(view::TabView) = view.failure !== nothing || view.killed || has_ended(view.session.repl)
+
+# The restart note of an ended rank. A rank cannot be restarted on its own: its whole job must restart.
+const RANK_RESTART_NOTE = "Restarting needs the whole MPI job to restart."
+
+# A sentence saying how the rank of an ended pane ended: its connection failed, its job was killed, or its
+# command exited.
+function rank_end_clause(view::TabView)
+    view.failure === nothing || return "Rank $(view.rank) failed: $(sprint(showerror, view.failure))"
+    view.killed && return "Rank $(view.rank) ended: the MPI job was killed."
+    return "Rank $(view.rank) ended: $(describe_exit(view.session.repl.exit; rank = true))."
+end
+
+# The text of the prompt at the bottom of an ended pane. A rank whose connection failed has no restart note.
 function end_text(view::TabView)
     view.rank === nothing && return describe_exit(view.session.repl.exit)
-    view.failure === nothing || return "Rank $(view.rank) failed: $(sprint(showerror, view.failure))"
-    view.killed && return "Rank $(view.rank) ended: the MPI job was killed. " *
-        "Restarting needs the whole MPI job to restart."
-    return "Rank $(view.rank) ended: $(describe_exit(view.session.repl.exit; rank = true)). " *
-        "Restarting needs the whole MPI job to restart."
+    view.failure === nothing || return rank_end_clause(view)
+    return rank_end_clause(view) * " " * RANK_RESTART_NOTE
+end
+
+# The text of the banner at the bottom of a combined or group pane that shows `views`: one sentence for each of
+# their ranks that has ended, then the restart note once. It is "" when none of them has ended.
+function ranks_end_text(views)
+    ended = [view for view in views if rank_ended(view)]
+    isempty(ended) && return ""
+    return join((rank_end_clause(view) for view in ended), " ") * " " * RANK_RESTART_NOTE
+end
+
+# Set the banner properties of the combined pane and of each group pane of `mpi`, when they change. A group pane
+# shows the ranks of its group; the combined pane shows every rank. Nothing is set before the ranks have panes.
+function sync_end_props!(mpi::MpiTab)
+    isempty(mpi.views) && return nothing
+    combined_text = ranks_end_text(mpi.views)
+    combined_text == mpi.props["combinedEndText"] || (mpi.props["combinedEndText"] = combined_text)
+    for group in mpi.groups
+        text = ranks_end_text(group_views(mpi, group))
+        text == group.props["endText"] || (group.props["endText"] = text)
+    end
+    return nothing
 end
 
 # Julia runs the finalizers of the property maps when the process exits. A finalizer deletes the map's keys,
@@ -686,6 +718,7 @@ function service!(win::WindowState)
         update_job_state!(tab.state)
         service_combined!(tab.state)
         service_groups!(tab.state)
+        sync_end_props!(tab.state)
     end
     return nothing
 end

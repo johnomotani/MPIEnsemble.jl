@@ -307,3 +307,42 @@ end
     end
     @test mt_fake_processes_gone()
 end
+
+@testset "end banners in a window: the combined and group panes name the ranks that have ended" begin
+    mt_with(mode = "exit_frame@1") do
+        win = MT_GUI.WindowState("", nothing, 4; launch_options = MT_OPTIONS)
+        try
+            MT_GUI.open_mpi_tab!(win)
+            mpi = mt_mpi(win)
+            tab = only(t for t in win.tabs.tabs if t.kind === :mpi)
+            mt_run_until(() -> mpi.status !== :starting, win)
+            mt_size!(win)
+            @test MT_GUI.add_rank_group!(win, tab.id, "0,2") == ""
+            @test MT_GUI.add_rank_group!(win, tab.id, "1,2") == ""
+            @test mpi.props["combinedEndText"] == ""
+            @test all(g.props["endText"] == "" for g in mpi.groups)
+
+            # Only rank 1 exits, so only the panes that show it have a banner.
+            mt_run_until(() -> MPIEnsemble.ReplSession.has_ended(MT_GUI.rank_view(mpi, 1).session.repl), win)
+            clause = "Rank 1 ended: The command exited with code 7."
+            note = "Restarting needs the whole MPI job to restart."
+            @test mpi.props["combinedEndText"] == "$clause $note"
+            @test mpi.groups[1].props["endText"] == ""
+            @test mpi.groups[2].props["endText"] == "$clause $note"
+
+            # A kill ends the ranks that were still running. Rank 1 keeps its own exit.
+            @test MT_GUI.kill_mpi!(win, tab.id) === nothing
+            MT_GUI.service!(win)
+            @test mpi.props["combinedEndText"] ==
+                "Rank 0 ended: the MPI job was killed. $clause Rank 2 ended: the MPI job was killed. " *
+                "Rank 3 ended: the MPI job was killed. $note"
+            @test mpi.groups[1].props["endText"] == "Rank 0 ended: the MPI job was killed. " *
+                "Rank 2 ended: the MPI job was killed. $note"
+            @test mpi.groups[2].props["endText"] == "$clause Rank 2 ended: the MPI job was killed. $note"
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+    @test mt_fake_processes_gone()
+end

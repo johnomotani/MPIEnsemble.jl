@@ -31,6 +31,34 @@ Rectangle {
     required property var rowModel
     required property var groupProps
 
+    // Rearranging (Julia.setRearranging), as for a rank pane (see Pane.qml). Julia moves and resizes the group, and the
+    // owner passes the drop position on as `moveDropped`.
+    property bool rearrangeable: false
+    property real gridSpacing: 8
+    // The group's block in its grid, zero-based, and the number of rows and columns that it spans (see Julia.moveGroup).
+    readonly property int gridRow: groupProps.gridRow || 0
+    readonly property int gridColumn: groupProps.gridColumn || 0
+    readonly property int gridRowSpan: groupProps.gridRowSpan || 1
+    readonly property int gridColumnSpan: groupProps.gridColumnSpan || 1
+    signal moveDragged(real sceneX, real sceneY)
+    signal moveDropped(real sceneX, real sceneY)
+    signal resizeDragged(int rows, int cols, real width, real height)
+    signal resizeRequested(int rows, int cols)
+    signal rearrangeReleased()
+
+    RearrangeHandles {
+        anchors.fill: parent
+        active: pane.rearrangeable
+        rowSpan: pane.groupProps.gridRowSpan
+        colSpan: pane.groupProps.gridColumnSpan
+        gridSpacing: pane.gridSpacing
+        onMoveDragged: (sceneX, sceneY) => pane.moveDragged(sceneX, sceneY)
+        onMoveDropped: (sceneX, sceneY) => pane.moveDropped(sceneX, sceneY)
+        onResizeDragged: (rows, cols, width, height) => pane.resizeDragged(rows, cols, width, height)
+        onResizeRequested: (rows, cols) => pane.resizeRequested(rows, cols)
+        onReleased: pane.rearrangeReleased()
+    }
+
     readonly property real cellW: metrics.advanceWidth / 10
     readonly property real cellH: Math.ceil(metrics.height)
     property bool following: true

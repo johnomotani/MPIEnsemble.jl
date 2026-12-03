@@ -299,7 +299,20 @@ Controls.ApplicationWindow {
                 }
             }
         }
-        PlaceholderMenu { menuTitle: "Rearrange" }
+        DarkMenu {
+            title: "Rearrange"
+
+            MenuEntry {
+                text: "Rearrange panes"
+                checkable: true
+                enabled: windowProps.modeEnabled && windowProps.mode !== "combined"
+                checked: windowProps.rearranging
+                onTriggered: {
+                    Julia.setRearranging(win.selectedId, checked)
+                    checked = Qt.binding(() => windowProps.rearranging)
+                }
+            }
+        }
     }
 
     Rectangle {

@@ -70,6 +70,125 @@ Item {
         return null
     }
 
+    // The visible pane of `repeater` under the scene position (sceneX, sceneY), or null when there is none.
+    function paneAt(repeater, sceneX, sceneY) {
+        for (var i = 0; i < repeater.count; i++) {
+            var target = repeater.itemAt(i)
+            if (!target || !target.visible)
+                continue
+            var point = target.mapFromItem(null, sceneX, sceneY)
+            if (point.x >= 0 && point.y >= 0 && point.x < target.width && point.y < target.height)
+                return target
+        }
+        return null
+    }
+
+    // The preview of a move or resize: a rectangle in the handles' colour, drawn where the pane would go.
+    Rectangle {
+        id: rearrangePreview
+        visible: false
+        z: 2
+        color: "#409ece6a"
+        border.color: "#9ece6a"
+        border.width: 2
+        radius: 6
+    }
+
+    // The top left corner of block (0, 0) of the grid that `source` is in, in MpiTabView's coordinates, and the distance
+    // from one block to the next. The pane's own size and span give the distance, and its block gives where the grid starts.
+    function gridGeometry(source) {
+        const pitchX = (source.width + source.gridSpacing) / source.gridColumnSpan
+        const pitchY = (source.height + source.gridSpacing) / source.gridRowSpan
+        const top = source.mapToItem(mpiTab, 0, 0)
+        return {
+            x: top.x - source.gridColumn * pitchX,
+            y: top.y - source.gridRow * pitchY,
+            pitchX: pitchX,
+            pitchY: pitchY
+        }
+    }
+
+    // The zero-based row and column of the block under the scene position (sceneX, sceneY), for a pane of `source`'s span
+    // in a grid of `columns` columns. Null when the position is not over a block of the grid.
+    function blockAt(source, columns, sceneX, sceneY) {
+        const grid = gridGeometry(source)
+        const point = mpiTab.mapFromItem(null, sceneX, sceneY)
+        const col = Math.floor((point.x - grid.x) / grid.pitchX)
+        const row = Math.floor((point.y - grid.y) / grid.pitchY)
+        if (row < 0 || col < 0 || col + source.gridColumnSpan > columns)
+            return null
+        return { row: row, col: col }
+    }
+
+    // Show the preview of moving `source` (a pane of `repeater`, in a grid of `columns` columns) to the place of the pane
+    // under the scene position, or to the empty block there. Hidden when neither is there.
+    function previewMove(repeater, source, columns, sceneX, sceneY) {
+        const target = paneAt(repeater, sceneX, sceneY)
+        let origin
+        if (target) {
+            if (target === source) {
+                rearrangePreview.visible = false
+                return
+            }
+            origin = target.mapToItem(mpiTab, 0, 0)
+        } else {
+            const block = blockAt(source, columns, sceneX, sceneY)
+            if (!block) {
+                rearrangePreview.visible = false
+                return
+            }
+            const grid = gridGeometry(source)
+            origin = Qt.point(grid.x + block.col * grid.pitchX, grid.y + block.row * grid.pitchY)
+        }
+        rearrangePreview.x = origin.x
+        rearrangePreview.y = origin.y
+        rearrangePreview.width = source.width
+        rearrangePreview.height = source.height
+        rearrangePreview.visible = true
+    }
+
+    // Show the preview of resizing `source` to `width` by `height` pixels, from its top left.
+    function previewResize(source, width, height) {
+        const origin = source.mapToItem(mpiTab, 0, 0)
+        rearrangePreview.x = origin.x
+        rearrangePreview.y = origin.y
+        rearrangePreview.width = width
+        rearrangePreview.height = height
+        rearrangePreview.visible = true
+    }
+
+    function hidePreview() {
+        rearrangePreview.visible = false
+    }
+
+    // Move the rank pane `index` (the pane `source`) onto the place of the rank pane under the scene position, or into the
+    // empty block there. Releasing over the pane itself does nothing.
+    function dropPane(source, index, sceneX, sceneY) {
+        const target = paneAt(mpiRepeater, sceneX, sceneY)
+        if (target) {
+            if (target.index !== index)
+                Julia.moveRank(mpiTab.tabId, index, target.index)
+            return
+        }
+        const block = blockAt(source, mpiTab.mpiProps.columns, sceneX, sceneY)
+        if (block)
+            Julia.moveRankTo(mpiTab.tabId, index, block.row, block.col)
+    }
+
+    // Move the group pane `groupId` (the pane `source`) onto the place of the group pane under the scene position, or into
+    // the empty block there. Releasing over the pane itself does nothing.
+    function dropGroup(source, groupId, sceneX, sceneY) {
+        const target = paneAt(groupRepeater, sceneX, sceneY)
+        if (target) {
+            if (target.groupId !== groupId)
+                Julia.moveGroup(mpiTab.tabId, groupId, target.groupId)
+            return
+        }
+        const block = blockAt(source, mpiTab.mpiProps.groupColumns, sceneX, sceneY)
+        if (block)
+            Julia.moveGroupTo(mpiTab.tabId, groupId, block.row, block.col)
+    }
+
     // Gives the focus to the first rank pane that is shown. Called when the focused pane is hidden by a zoom, so that
     // the focus never rests on a hidden pane, which Julia would refuse to take keys for.
     function focusShown() {
@@ -254,12 +373,25 @@ Item {
             onCountChanged: mpiTab.focusCurrent()
 
             delegate: Pane {
+                id: rankCell
                 required property int index
 
+                // Each pane is placed at its block in the layout (see PaneLayout.jl). A zoomed pane fills the single
+                // column of the grid, so it is placed at the first block.
+                Layout.row: mpiTab.mpiProps.single ? 0 : props.gridRow
+                Layout.column: mpiTab.mpiProps.single ? 0 : props.gridColumn
+                Layout.rowSpan: mpiTab.mpiProps.single ? 1 : props.gridRowSpan
+                Layout.columnSpan: mpiTab.mpiProps.single ? 1 : props.gridColumnSpan
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 rankPane: true
+                rearrangeable: mpiTab.mpiProps.rearranging && !mpiTab.mpiProps.single
                 visible: mpiTab.visible && !props.zoomHidden
+                onMoveDragged: (sceneX, sceneY) => mpiTab.previewMove(mpiRepeater, rankCell, mpiTab.mpiProps.columns, sceneX, sceneY)
+                onMoveDropped: (sceneX, sceneY) => mpiTab.dropPane(rankCell, index, sceneX, sceneY)
+                onResizeDragged: (rows, cols, width, height) => mpiTab.previewResize(rankCell, width, height)
+                onResizeRequested: (rows, cols) => Julia.resizeRank(mpiTab.tabId, index, rows, cols)
+                onRearrangeReleased: mpiTab.hidePreview()
                 onActiveFocusChanged: {
                     if (activeFocus)
                         mpiTab.focusIndex = index
@@ -280,7 +412,7 @@ Item {
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         visible: mpiTab.visible && mpiTab.mpiProps.panes && mpiTab.groupMode
-        columns: mpiTab.mpiProps.groupZoomed ? 1 : Math.max(1, Math.ceil(Math.sqrt(groupRepeater.count)))
+        columns: mpiTab.mpiProps.groupZoomed ? 1 : mpiTab.mpiProps.groupColumns
         rowSpacing: 8
         columnSpacing: 8
         uniformCellWidths: true
@@ -291,13 +423,26 @@ Item {
             model: mpiTab.groupModel
 
             delegate: GroupPane {
+                id: groupCell
                 required property var groupRows
 
+                // Each group pane is placed at its block in the layout (see PaneLayout.jl). A zoomed group pane fills the
+                // single column of the grid, so it is placed at the first block.
+                Layout.row: mpiTab.mpiProps.groupZoomed ? 0 : groupProps.gridRow
+                Layout.column: mpiTab.mpiProps.groupZoomed ? 0 : groupProps.gridColumn
+                Layout.rowSpan: mpiTab.mpiProps.groupZoomed ? 1 : groupProps.gridRowSpan
+                Layout.columnSpan: mpiTab.mpiProps.groupZoomed ? 1 : groupProps.gridColumnSpan
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 tabId: mpiTab.tabId
                 rowModel: groupRows
                 visible: !mpiTab.mpiProps.groupZoomed || groupProps.zoomed
+                rearrangeable: mpiTab.mpiProps.rearranging && !mpiTab.mpiProps.groupZoomed
+                onMoveDragged: (sceneX, sceneY) => mpiTab.previewMove(groupRepeater, groupCell, mpiTab.mpiProps.groupColumns, sceneX, sceneY)
+                onMoveDropped: (sceneX, sceneY) => mpiTab.dropGroup(groupCell, groupId, sceneX, sceneY)
+                onResizeDragged: (rows, cols, width, height) => mpiTab.previewResize(groupCell, width, height)
+                onResizeRequested: (rows, cols) => Julia.resizeGroup(mpiTab.tabId, groupId, rows, cols)
+                onRearrangeReleased: mpiTab.hidePreview()
             }
         }
     }

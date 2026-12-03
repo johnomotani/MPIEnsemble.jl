@@ -20,6 +20,7 @@ import ..ReplPane
 import ..TabSet
 import ..Settings
 import ..RankEntry
+import ..PaneLayout
 import ..CombinedPanes
 import ..MpiLauncher
 import ..RankSpec: split_command, shell_join, parse_rank_spec
@@ -168,6 +169,16 @@ mutable struct MpiTab
     # The ids of the group panes that are selected, and the id of the zoomed group pane, or `nothing`.
     const selected_groups::Set{Int}
     zoomed_group::Union{Nothing, Int}
+    # The block that each rank pane occupies, indexed by rank + 1 (see `PaneLayout`), and whether the Rearrange panes
+    # item is ticked. A pane can be moved or resized only while `rearranging` is true (see `check_rearrangeable`).
+    layout::Vector{PaneLayout.Cell}
+    rearranging::Bool
+    # The blocks of the rank groups, in the order of `groups`, and the columns of their grid. Both are `nothing` and 1 until
+    # a group is moved or resized, after which the blocks are kept here (see `group_grid`).
+    group_layout::Union{Nothing, Vector{PaneLayout.Cell}}
+    group_columns::Int
+    # The number of columns of the rank grid. It grows as panes are moved or resized (see `PaneLayout.square_columns`).
+    grid_columns::Int
 end
 
 # A model of the rows of a combined view or a group pane, with the role that QML reads.
@@ -197,13 +208,16 @@ function MpiTab(nranks::Int, command::Vector{String} = String[])
     props["combinedEndText"] = ""
     props["groupMode"] = false
     props["groupZoomed"] = false
+    props["rearranging"] = false
+    props["groupColumns"] = 1
     group_list = QML.JuliaItemModel(RankGroup[], false)
     QML.addrole!(group_list, "groupId", g -> g.id)
     QML.addrole!(group_list, "groupRows", g -> QML.QVariant(g.rows))
     QML.addrole!(group_list, "groupProps", g -> QML.QVariant(g.props.propertymap))
     return MpiTab(nranks, command, TabView[], pane_model(), props, :starting, nothing, nothing, nothing, nothing,
         Set{Int}(), nothing, nothing, nothing, :separate, 0, row_model(), nothing, UInt64[], RankGroup[], group_list, 0,
-        Set{Int}(), nothing)
+        Set{Int}(), nothing, PaneLayout.default_layout(nranks, rank_columns(nranks)), false,
+        nothing, 1, rank_columns(nranks))
 end
 
 # The command of an MPI tab as the tab shows it. The default command is named as such.
@@ -271,6 +285,7 @@ function WindowState(startup_input::AbstractString, tall_rows::Union{Nothing, In
     props["primaryCount"] = 0
     props["hasGroups"] = false
     props["hasGroupTemplates"] = false
+    props["rearranging"] = false
     rows = QML.JuliaItemModel(TabSet.Tab[], false)
     QML.addrole!(rows, "tabId", t -> t.id)
     QML.addrole!(rows, "tabTitle", t -> TabSet.tab_label(t, tab_ended(t)))
@@ -621,6 +636,20 @@ function register_functions!(win::WindowState)
     QML.qmlfunction("toggleZoom", id -> pane_call(view -> toggle_zoom_pane!(win, view), win, id, nothing))
     QML.qmlfunction("resetSelection", id -> tab_call(tab_id -> reset_selection_tab!(win, tab_id), win, id, nothing))
     QML.qmlfunction("setMode", (id, mode) -> tab_call(tab_id -> set_mode_tab!(win, tab_id, String(mode)), win, id, nothing))
+    QML.qmlfunction("setRearranging", (id, on) ->
+        tab_call(tab_id -> set_rearranging_tab!(win, tab_id, Bool(on)), win, id, nothing))
+    QML.qmlfunction("resizeRank", (id, rank, rows, cols) -> tab_call(tab_id ->
+        resize_rank!(mpi_state(win, tab_id, "a rank pane"), Int(rank), Int(rows), Int(cols)), win, id, nothing))
+    QML.qmlfunction("moveRank", (id, rank, target) -> tab_call(tab_id ->
+        move_rank!(mpi_state(win, tab_id, "a rank pane"), Int(rank), Int(target)), win, id, nothing))
+    QML.qmlfunction("resizeGroup", (id, group_id, rows, cols) -> tab_call(tab_id ->
+        resize_group!(mpi_state(win, tab_id, "a group pane"), Int(group_id), Int(rows), Int(cols)), win, id, nothing))
+    QML.qmlfunction("moveGroup", (id, group_id, target) -> tab_call(tab_id ->
+        move_group!(mpi_state(win, tab_id, "a group pane"), Int(group_id), Int(target)), win, id, nothing))
+    QML.qmlfunction("moveRankTo", (id, rank, row, col) -> tab_call(tab_id ->
+        move_rank_to!(mpi_state(win, tab_id, "a rank pane"), Int(rank), Int(row), Int(col)), win, id, nothing))
+    QML.qmlfunction("moveGroupTo", (id, group_id, row, col) -> tab_call(tab_id ->
+        move_group_to!(mpi_state(win, tab_id, "a group pane"), Int(group_id), Int(row), Int(col)), win, id, nothing))
     QML.qmlfunction("setPrimaryRank", (id, text) ->
         tab_call(tab_id -> set_primary_tab!(win, tab_id, String(text)), win, id, "the tab has closed"))
     QML.qmlfunction("combinedKey", (id, key, text, modifiers) ->
@@ -992,6 +1021,7 @@ function attach_job!(win::WindowState, mpi::MpiTab, job::MpiLauncher.Job)
                 rank = conn.rank))
         end
         mpi.props["panes"] = true
+        sync_layout_props!(mpi)
     else
         length(mpi.views) == length(job.ranks) || error("the restarted job has $(length(job.ranks)) ranks, " *
             "but the tab has $(length(mpi.views)) panes")
@@ -1441,6 +1471,10 @@ function add_rank_group!(win::WindowState, id::Int, text::AbstractString)
     mpi.group_count += 1
     group = RankGroup(mpi.group_count, "Ranks " * join(ranks, ", "), ranks, String(text))
     push!(mpi.groups, group)
+    if mpi.group_layout !== nothing
+        mpi.group_layout, mpi.group_columns = PaneLayout.push_cell(mpi.group_layout, mpi.group_columns)
+    end
+    sync_group_layout_props!(mpi)
     renumber_groups!(mpi)
     push!(mpi.group_list, group)
     set_mode!(win, mpi, :groups)
@@ -1610,6 +1644,10 @@ function remove_rank_group!(win::WindowState, id::Int, group_id::Int)
     i === nothing && return nothing
     group = mpi.groups[i]
     deleteat!(mpi.groups, i)
+    if mpi.group_layout !== nothing
+        isempty(mpi.groups) ? (mpi.group_layout = nothing) : deleteat!(mpi.group_layout, i)
+    end
+    sync_group_layout_props!(mpi)
     QML.remove_rows!(mpi.group_list, i, 1)
     group.view = nothing
     delete!(mpi.selected_groups, group.id)
@@ -1740,6 +1778,131 @@ end
 # Set the display mode of the MPI tab `id` from the Mode menu (see `set_mode!`). Throws if tab `id` is not an MPI tab.
 function set_mode_tab!(win::WindowState, id::Int, mode::AbstractString)
     set_mode!(win, mpi_state(win, id, "a mode"), Symbol(mode))
+    return nothing
+end
+
+# Tick or untick Rearrange panes for the MPI tab `id` from the Rearrange menu (see `set_rearranging!`). Throws if tab
+# `id` is not an MPI tab.
+function set_rearranging_tab!(win::WindowState, id::Int, on::Bool)
+    set_rearranging!(win, mpi_state(win, id, "a Rearrange setting"), on)
+    return nothing
+end
+
+# Set whether the panes of the MPI tab can be dragged to move or resize them. The Rearrange menu reads the setting
+# through `sync_mode_props!`, and the rank panes read it through their `rearranging` property.
+function set_rearranging!(win::WindowState, mpi::MpiTab, on::Bool)
+    mpi.rearranging = on
+    mpi.props["rearranging"] = on
+    sync_mode_props!(win)
+    return nothing
+end
+
+# Write the grid placement of each rank pane from the layout of the tab. QML places the pane with these properties,
+# which are zero-based as GridLayout expects.
+function sync_layout_props!(mpi::MpiTab)
+    for view in mpi.views
+        cell = mpi.layout[view.rank + 1]
+        view.props["gridRow"] = cell.row - 1
+        view.props["gridColumn"] = cell.col - 1
+        view.props["gridRowSpan"] = cell.rows
+        view.props["gridColumnSpan"] = cell.cols
+    end
+    mpi.props["columns"] = mpi.grid_columns
+    return nothing
+end
+
+# Write the blocks of the rank groups, in the order of `groups`, to their properties, which QML places the group panes
+# with. The properties are zero-based, as GridLayout expects, and `groupColumns` is the number of columns of the grid.
+function sync_group_layout_props!(mpi::MpiTab)
+    layout, columns = group_grid(mpi)
+    for (group, cell) in zip(mpi.groups, layout)
+        group.props["gridRow"] = cell.row - 1
+        group.props["gridColumn"] = cell.col - 1
+        group.props["gridRowSpan"] = cell.rows
+        group.props["gridColumnSpan"] = cell.cols
+    end
+    mpi.props["groupColumns"] = columns
+    return nothing
+end
+
+# The blocks of the rank groups, in the order of `groups`, and the columns of their grid. Until a group has been moved or
+# resized, these are the blocks of the grid that holds one block per group, of about square shape.
+function group_grid(mpi::MpiTab)
+    mpi.group_layout === nothing || return (mpi.group_layout, mpi.group_columns)
+    n = length(mpi.groups)
+    columns = n == 0 ? 1 : rank_columns(n)
+    return (PaneLayout.default_layout(n, columns), columns)
+end
+
+# Throw unless the panes of `mpi` may be moved now in `mode`, which is `:separate` for the rank panes and `:groups` for the
+# group panes: Rearrange panes is ticked, the tab is in that mode, and no pane of that kind is zoomed. The window only
+# calls these functions while the panes are shown this way, so a failure is a fault in the window's state.
+function check_rearrangeable(mpi::MpiTab, mode::Symbol)
+    what = mode === :separate ? "rank" : "group"
+    mpi.rearranging || error("the panes of this tab can be moved only while Rearrange panes is ticked")
+    mpi.mode === mode || error("the $what panes of this tab can be moved only in the $mode mode, not $(mpi.mode)")
+    zoomed = mode === :separate ? mpi.zoomed !== nothing : mpi.zoomed_group !== nothing
+    zoomed && error("the $what panes of this tab cannot be moved while one is zoomed")
+    return nothing
+end
+
+# Resize the pane of `rank` to `rows` by `cols` blocks, from its drag handle. The panes that the pane covers are pushed
+# along the grid, and the grid grows as needed (see `PaneLayout.resize_cell`). Throws if the tab cannot be rearranged in
+# the separate mode (see `check_rearrangeable`).
+function resize_rank!(mpi::MpiTab, rank::Integer, rows::Integer, cols::Integer)
+    check_rearrangeable(mpi, :separate)
+    mpi.layout, mpi.grid_columns = PaneLayout.resize_cell(mpi.layout, mpi.grid_columns, rank + 1, rows, cols)
+    sync_layout_props!(mpi)
+    return nothing
+end
+
+# Move the pane of `rank` onto the place of the pane of rank `target`, from dropping one pane on the other. The pane keeps
+# its size, and the panes in its way are pushed along the grid (see `PaneLayout.move_cell`). Throws as `resize_rank!`
+# does, and if `target` is not a rank of the tab.
+function move_rank!(mpi::MpiTab, rank::Integer, target::Integer)
+    place = mpi.layout[target + 1]
+    move_rank_to!(mpi, rank, place.row - 1, place.col - 1)
+    return nothing
+end
+
+# Move the pane of `rank` so that its top left block is the zero-based block (`row`, `col`), which may be empty. The panes
+# in its way are pushed as in `move_rank!`. Throws as `resize_rank!` does.
+function move_rank_to!(mpi::MpiTab, rank::Integer, row::Integer, col::Integer)
+    check_rearrangeable(mpi, :separate)
+    mpi.layout, mpi.grid_columns = PaneLayout.move_cell(mpi.layout, mpi.grid_columns, rank + 1, row + 1, col + 1)
+    sync_layout_props!(mpi)
+    return nothing
+end
+
+# Resize the rank group `group_id` to `rows` by `cols` blocks, from its drag handle, as `resize_rank!` does for a rank pane.
+# Throws if the tab cannot be rearranged in the groups mode (see `check_rearrangeable`), or if `group_id` is not a group of
+# the tab.
+function resize_group!(mpi::MpiTab, group_id::Integer, rows::Integer, cols::Integer)
+    check_rearrangeable(mpi, :groups)
+    i = group_number(mpi, group_id) + 1
+    layout, columns = group_grid(mpi)
+    mpi.group_layout, mpi.group_columns = PaneLayout.resize_cell(layout, columns, i, rows, cols)
+    sync_group_layout_props!(mpi)
+    return nothing
+end
+
+# Move the group `group_id` onto the place of the group `other`, from dropping one group pane on the other, as `move_rank!`
+# does for a rank pane. Throws as `resize_group!` does.
+function move_group!(mpi::MpiTab, group_id::Integer, other::Integer)
+    j = group_number(mpi, other) + 1
+    place = group_grid(mpi)[1][j]
+    move_group_to!(mpi, group_id, place.row - 1, place.col - 1)
+    return nothing
+end
+
+# Move the rank group `group_id` so that its top left block is the zero-based block (`row`, `col`), which may be empty, as
+# `move_rank_to!` does for a rank pane. Throws as `resize_group!` does.
+function move_group_to!(mpi::MpiTab, group_id::Integer, row::Integer, col::Integer)
+    check_rearrangeable(mpi, :groups)
+    i = group_number(mpi, group_id) + 1
+    layout, columns = group_grid(mpi)
+    mpi.group_layout, mpi.group_columns = PaneLayout.move_cell(layout, columns, i, row + 1, col + 1)
+    sync_group_layout_props!(mpi)
     return nothing
 end
 
@@ -1877,7 +2040,8 @@ function sync_mode_props!(win::WindowState)
     mpi = tab !== nothing && tab.kind === :mpi ? tab.state : nothing
     values = (modeEnabled = mpi !== nothing, mode = mpi === nothing ? "separate" : String(mpi.mode),
         primaryRank = mpi === nothing ? 0 : mpi.primary, primaryCount = mpi === nothing ? 0 : mpi.nranks,
-        hasGroups = mpi !== nothing && !isempty(mpi.groups), hasGroupTemplates = !isempty(win.group_templates))
+        hasGroups = mpi !== nothing && !isempty(mpi.groups), hasGroupTemplates = !isempty(win.group_templates),
+        rearranging = mpi !== nothing && mpi.rearranging)
     for (key, value) in pairs(values)
         k = String(key)
         value == win.props[k] || (win.props[k] = value)

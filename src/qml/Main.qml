@@ -60,7 +60,14 @@ Controls.ApplicationWindow {
         id: saveGroupTemplateDialog
     }
 
-    // Says why a group template could not be selected, from the Mode menu.
+    // Names and saves the placement of the panes of the selected MPI tab as a layout template, from the Rearrange menu
+    // (see SaveLayoutTemplateDialog.qml).
+    SaveLayoutTemplateDialog {
+        id: saveLayoutTemplateDialog
+    }
+
+    // Says why a group or layout template could not be selected, from the Mode or Rearrange menu. Its title names the
+    // kind of template that was being selected.
     Controls.Dialog {
         id: templateErrorDialog
 
@@ -270,6 +277,7 @@ Controls.ApplicationWindow {
                         onTriggered: {
                             const error = Julia.selectGroupTemplate(win.selectedId, templateName)
                             if (error !== "") {
+                                templateErrorDialog.title = "Select group template"
                                 templateErrorDialog.messageText = error
                                 templateErrorDialog.open()
                             }
@@ -310,6 +318,58 @@ Controls.ApplicationWindow {
                 onTriggered: {
                     Julia.setRearranging(win.selectedId, checked)
                     checked = Qt.binding(() => windowProps.rearranging)
+                }
+            }
+            Controls.MenuSeparator {}
+            MenuEntry {
+                text: "Save layout template..."
+                enabled: windowProps.modeEnabled
+                onTriggered: saveLayoutTemplateDialog.open()
+            }
+            // As the group template submenus, these list the layout templates of the window in the order they were saved.
+            DarkMenu {
+                id: selectLayoutMenu
+
+                title: "Select layout template"
+                enabled: windowProps.modeEnabled && windowProps.hasLayoutTemplates
+
+                Instantiator {
+                    model: layoutTemplateList
+
+                    MenuEntry {
+                        required property string templateName
+
+                        text: templateName
+                        onTriggered: {
+                            const error = Julia.selectLayoutTemplate(win.selectedId, templateName)
+                            if (error !== "") {
+                                templateErrorDialog.title = "Select layout template"
+                                templateErrorDialog.messageText = error
+                                templateErrorDialog.open()
+                            }
+                        }
+                    }
+                    onObjectAdded: (index, object) => selectLayoutMenu.insertItem(index, object)
+                    onObjectRemoved: (index, object) => selectLayoutMenu.removeItem(object)
+                }
+            }
+            DarkMenu {
+                id: deleteLayoutMenu
+
+                title: "Delete layout template"
+                enabled: windowProps.hasLayoutTemplates
+
+                Instantiator {
+                    model: layoutTemplateList
+
+                    MenuEntry {
+                        required property string templateName
+
+                        text: templateName
+                        onTriggered: Julia.deleteLayoutTemplate(templateName)
+                    }
+                    onObjectAdded: (index, object) => deleteLayoutMenu.insertItem(index, object)
+                    onObjectRemoved: (index, object) => deleteLayoutMenu.removeItem(object)
                 }
             }
         }

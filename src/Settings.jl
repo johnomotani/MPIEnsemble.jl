@@ -22,7 +22,8 @@ export capture_shortcut, shortcut_action, Locations, LocalProject, ShortcutState
     select_local_project, project_flag, parse_shortcut, load_shortcuts, apply_shortcuts, local_unavailable_reason,
     local_preferences_file, source_label, default_shortcuts, SettingState, AppearanceState, WindowSize,
     default_appearance, load_appearance, apply_appearance, GroupTemplateState, load_group_templates,
-    save_group_template, delete_group_template
+    save_group_template, delete_group_template, LayoutTemplateState, load_layout_templates, save_layout_template,
+    delete_layout_template
 
 # The name of the package. Its table in LocalPreferences.toml is `[MPIEnsemble]`.
 const PACKAGE_NAME = "MPIEnsemble"
@@ -56,6 +57,12 @@ const APPEARANCE_DEFAULT_SIZE = (width = 123, height = 33)
 # strings. A template stored locally overrides a global template of the same name.
 const GROUP_TEMPLATE_GLOBAL_TABLE = "group_templates"
 const GROUP_TEMPLATE_LOCAL_KEY = "group_templates"
+
+# The layout templates, stored in the same places as the group templates, under `layout_templates`. Each template is a
+# key with a table: `columns` and `cells` for the rank panes, and `group_columns` and `group_cells` for the rank groups,
+# which are both present or both absent. A cell is `[row, col, rows, cols]`.
+const LAYOUT_TEMPLATE_GLOBAL_TABLE = "layout_templates"
+const LAYOUT_TEMPLATE_LOCAL_KEY = "layout_templates"
 
 # The modifiers, in the order of a canonical shortcut, and the names that the shortcut text accepts for them.
 const MODIFIERS = ("Ctrl", "Alt", "Shift", "Meta")
@@ -870,6 +877,194 @@ function delete_group_template(locations::Locations, name::AbstractString)
         write_group_templates_local(locations.project, local_values)
     end
     return load_group_templates(locations)
+end
+
+"""
+    LayoutTemplateState
+
+A layout template stored in a settings file. `name` is its name. `columns` is the number of columns of the rank grid and
+`cells` holds the rectangle of each rank pane as `(row, col, rows, cols)`, in rank order. `group_columns` and
+`group_cells` hold the same for the rank groups, and are `nothing` when the template does not place them. `source` is
+`:local` when the local project stores it, else `:global`. The rectangles are checked for shape here, and for overlaps
+where they are applied (see `PaneLayout.check_layout`).
+"""
+struct LayoutTemplateState
+    name::String
+    columns::Int
+    cells::Vector{NTuple{4, Int}}
+    group_columns::Union{Nothing, Int}
+    group_cells::Union{Nothing, Vector{NTuple{4, Int}}}
+    source::Symbol
+end
+
+# A positive integer from a settings file, which must be given as `what` in `location`.
+function checked_positive_integer(value, what::AbstractString, location::AbstractString)
+    value isa Integer && value >= 1 || throw(SettingsError("$location: $what must be a positive integer"))
+    return Int(value)
+end
+
+# The cells of a settings file, as tuples. Each cell must be an array of four positive integers.
+function checked_layout_cells(value, what::AbstractString, location::AbstractString)
+    value isa AbstractVector && !isempty(value) ||
+        throw(SettingsError("$location: $what must be a non-empty array of cells"))
+    cells = NTuple{4, Int}[]
+    for cell in value
+        cell isa AbstractVector && length(cell) == 4 ||
+            throw(SettingsError("$location: each cell in $what must be an array of four integers [row, col, rows, cols]"))
+        push!(cells, Tuple(checked_positive_integer(x, "a cell value in $what", location) for x in cell))
+    end
+    return cells
+end
+
+# The layout templates of a table of a settings file, as a dictionary from name to template, each with `source`.
+# `location` names the table in the errors.
+function checked_layout_templates(table, location::AbstractString, source::Symbol)
+    table isa AbstractDict || throw(SettingsError("$location must be a table"))
+    templates = Dict{String, LayoutTemplateState}()
+    for name in sort!(collect(keys(table)))
+        value = table[name]
+        where_ = "$location: layout template $(repr(name))"
+        value isa AbstractDict || throw(SettingsError("$where_ must be a table"))
+        columns = checked_positive_integer(get(value, "columns", nothing), "columns", where_)
+        cells = checked_layout_cells(get(value, "cells", nothing), "cells", where_)
+        has_group = haskey(value, "group_columns") || haskey(value, "group_cells")
+        group_columns = nothing
+        group_cells = nothing
+        if has_group
+            group_columns = checked_positive_integer(get(value, "group_columns", nothing), "group_columns", where_)
+            group_cells = checked_layout_cells(get(value, "group_cells", nothing), "group_cells", where_)
+        end
+        templates[name] = LayoutTemplateState(String(name), columns, cells, group_columns, group_cells, source)
+    end
+    return templates
+end
+
+# The value that a layout template is stored as in a settings file.
+function layout_template_value(template::LayoutTemplateState)
+    value = Dict{String, Any}("columns" => template.columns, "cells" => [collect(c) for c in template.cells])
+    if template.group_cells !== nothing
+        value["group_columns"] = template.group_columns
+        value["group_cells"] = [collect(c) for c in template.group_cells]
+    end
+    return value
+end
+
+# The layout templates of the global file. A file that does not exist, or has no such table, holds none.
+function read_layout_templates_global(path::AbstractString)
+    isfile(path) || return Dict{String, LayoutTemplateState}()
+    table = get(read_toml(path), LAYOUT_TEMPLATE_GLOBAL_TABLE, nothing)
+    table === nothing && return Dict{String, LayoutTemplateState}()
+    return checked_layout_templates(table, "$path: table $LAYOUT_TEMPLATE_GLOBAL_TABLE", :global)
+end
+
+# The layout templates of the local project's LocalPreferences.toml. A project without a local file holds none.
+function read_layout_templates_local(project::LocalProject)
+    project.file === nothing && return Dict{String, LayoutTemplateState}()
+    file = local_preferences_file(project.file)
+    isfile(file) || return Dict{String, LayoutTemplateState}()
+    package = get(read_toml(file), PACKAGE_NAME, nothing)
+    package === nothing && return Dict{String, LayoutTemplateState}()
+    package isa AbstractDict || throw(SettingsError("$file: \"$PACKAGE_NAME\" must be a table"))
+    table = get(package, LAYOUT_TEMPLATE_LOCAL_KEY, nothing)
+    table === nothing && return Dict{String, LayoutTemplateState}()
+    return checked_layout_templates(table, "$file: key $PACKAGE_NAME.$LAYOUT_TEMPLATE_LOCAL_KEY", :local)
+end
+
+# Replace the layout templates of the global file with `templates`, and keep everything else in it. The table is removed
+# when `templates` is empty, and so is the file when nothing is left in it.
+function write_layout_templates_global(path::AbstractString, templates::AbstractDict)
+    data = isfile(path) ? read_toml(path) : Dict{String, Any}()
+    if isempty(templates)
+        delete!(data, LAYOUT_TEMPLATE_GLOBAL_TABLE)
+    else
+        data[LAYOUT_TEMPLATE_GLOBAL_TABLE] = Dict{String, Any}(n => layout_template_value(t) for (n, t) in templates)
+    end
+    isempty(data) ? rm(path; force = true) : write_toml_atomic(path, data)
+    return nothing
+end
+
+# Replace the local layout templates of `project` with `templates`.
+function write_layout_templates_local(project::LocalProject, templates::AbstractDict)
+    value = isempty(templates) ? nothing : Dict{String, Any}(n => layout_template_value(t) for (n, t) in templates)
+    write_local(project, Dict{String, Any}(LAYOUT_TEMPLATE_LOCAL_KEY => value))
+    return nothing
+end
+
+"""
+    load_layout_templates(locations) -> Vector{LayoutTemplateState}
+
+The layout templates of both layers, sorted by name. A name that the local project stores takes the local template, and
+has source `:local`. Throws `SettingsError` if a file cannot be read or a template is not valid.
+"""
+function load_layout_templates(locations::Locations)
+    global_values = read_layout_templates_global(locations.global_file)
+    local_values = read_layout_templates_local(locations.project)
+    states = LayoutTemplateState[]
+    for name in sort!(collect(union(keys(global_values), keys(local_values))))
+        push!(states, haskey(local_values, name) ? local_values[name] : global_values[name])
+    end
+    return states
+end
+
+"""
+    save_layout_template(locations, name, columns, cells, group_columns, group_cells; local_layer) -> Vector{LayoutTemplateState}
+
+Store the layout template `name`: in the local project when `local_layer` is true, else in the global file. `cells` and
+`group_cells` are sequences of `(row, col, rows, cols)`, and `group_cells` is `nothing` when the template does not place
+the rank groups; `group_columns` must then be `nothing` too. `name` is stripped of white space. Throws `ArgumentError`,
+with a message for the user, when the name is empty, a template of that name already exists in either layer, the cells
+are empty, or a local template is wanted but there is no local project (see `local_unavailable_reason`). Nothing is
+written in those cases. Returns the templates afterwards, as `load_layout_templates` does.
+"""
+function save_layout_template(locations::Locations, name::AbstractString, columns::Integer, cells, group_columns,
+        group_cells; local_layer::Bool)
+    name = String(strip(name))
+    isempty(name) && throw(ArgumentError("enter a name for the layout template"))
+    isempty(cells) && throw(ArgumentError("the layout template has no panes"))
+    (group_columns === nothing) == (group_cells === nothing) ||
+        throw(ArgumentError("the group columns and group cells of a layout template must be given together"))
+    any(t -> t.name == name, load_layout_templates(locations)) &&
+        throw(ArgumentError("a layout template named \"$name\" already exists"))
+    source = local_layer ? :local : :global
+    template = LayoutTemplateState(name, Int(columns), NTuple{4, Int}[Tuple(Int.(c)) for c in cells],
+        group_columns === nothing ? nothing : Int(group_columns),
+        group_cells === nothing ? nothing : NTuple{4, Int}[Tuple(Int.(c)) for c in group_cells], source)
+    if local_layer
+        reason = local_unavailable_reason(locations.project)
+        reason === nothing || throw(ArgumentError("the template cannot be stored for this project: $reason"))
+        templates = read_layout_templates_local(locations.project)
+        templates[name] = template
+        write_layout_templates_local(locations.project, templates)
+    else
+        templates = read_layout_templates_global(locations.global_file)
+        templates[name] = template
+        write_layout_templates_global(locations.global_file, templates)
+    end
+    return load_layout_templates(locations)
+end
+
+"""
+    delete_layout_template(locations, name) -> Vector{LayoutTemplateState}
+
+Remove the layout template `name` from every layer that stores it. Throws `ArgumentError`, with a message for the user,
+when no layer stores a template of that name. Returns the templates afterwards, as `load_layout_templates` does.
+"""
+function delete_layout_template(locations::Locations, name::AbstractString)
+    name = String(name)
+    global_values = read_layout_templates_global(locations.global_file)
+    local_values = read_layout_templates_local(locations.project)
+    in_global = haskey(global_values, name)
+    in_local = haskey(local_values, name)
+    in_global || in_local || throw(ArgumentError("there is no layout template named \"$name\""))
+    if in_global
+        delete!(global_values, name)
+        write_layout_templates_global(locations.global_file, global_values)
+    end
+    if in_local
+        delete!(local_values, name)
+        write_layout_templates_local(locations.project, local_values)
+    end
+    return load_layout_templates(locations)
 end
 
 end # module Settings

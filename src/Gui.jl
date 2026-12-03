@@ -262,6 +262,10 @@ mutable struct WindowState
     # repeats (see `reload_group_templates!`).
     group_templates::Vector{Settings.GroupTemplateState}
     const template_list::Any
+    # The layout templates in the settings files, sorted by name, and the model of their names that the Rearrange menu
+    # repeats (see `reload_layout_templates!`).
+    layout_templates::Vector{Settings.LayoutTemplateState}
+    const layout_template_list::Any
 end
 
 function WindowState(startup_input::AbstractString, tall_rows::Union{Nothing, Int},
@@ -285,6 +289,7 @@ function WindowState(startup_input::AbstractString, tall_rows::Union{Nothing, In
     props["primaryCount"] = 0
     props["hasGroups"] = false
     props["hasGroupTemplates"] = false
+    props["hasLayoutTemplates"] = false
     props["rearranging"] = false
     rows = QML.JuliaItemModel(TabSet.Tab[], false)
     QML.addrole!(rows, "tabId", t -> t.id)
@@ -292,7 +297,8 @@ function WindowState(startup_input::AbstractString, tall_rows::Union{Nothing, In
     QML.addrole!(rows, "ended", tab_ended)
     win = WindowState(TabSet.Tabs(), Dict{Int, TabView}(), Set{Int}(), rows, pane_model(), mpi_tab_model(),
         props, tall_rows, String(startup_input), launch_options, rank_count, command, true, Int[], nothing, 0, 1,
-        locations, Settings.default_shortcuts(), Settings.default_appearance(), Settings.GroupTemplateState[], template_list())
+        locations, Settings.default_shortcuts(), Settings.default_appearance(), Settings.GroupTemplateState[], template_list(),
+        Settings.LayoutTemplateState[], layout_template_list())
     sync_shortcut_props!(win)
     sync_appearance_props!(win)
     return win
@@ -553,11 +559,13 @@ function run_single_repl(; startup_input::AbstractString = "", tall_rows = nothi
     reload_shortcuts!(win)
     reload_appearance!(win)
     reload_group_templates!(win)
+    reload_layout_templates!(win)
     register_functions!(win)
     WINDOW_OPEN[] = true
     try
         QML.loadqml(QML_MAIN; tabModel = win.tab_rows, replModel = win.repl_panes, mpiTabs = win.mpi_tabs,
-            windowProps = win.props, templateList = win.template_list)
+            windowProps = win.props, templateList = win.template_list,
+            layoutTemplateList = win.layout_template_list)
         register_qml_teardown!()
         open_startup_tab!(win)
         run_loop!(win)
@@ -691,6 +699,13 @@ function register_functions!(win::WindowState)
         () -> select_group_template!(win, Int(id), String(name)), win, "unexpected error"))
     QML.qmlfunction("deleteGroupTemplate", name -> guarded(
         () -> delete_group_template!(win, String(name)), win, "unexpected error"))
+    QML.qmlfunction("defaultLayoutTemplateName", () -> guarded(() -> default_layout_template_name(win), win, ""))
+    QML.qmlfunction("saveLayoutTemplate", (id, name, local_layer) -> guarded(
+        () -> save_layout_template!(win, Int(id), String(name), Bool(local_layer)), win, "unexpected error"))
+    QML.qmlfunction("selectLayoutTemplate", (id, name) -> guarded(
+        () -> select_layout_template!(win, Int(id), String(name)), win, "unexpected error"))
+    QML.qmlfunction("deleteLayoutTemplate", name -> guarded(
+        () -> delete_layout_template!(win, String(name)), win, "unexpected error"))
     QML.qmlfunction("openAppearance", () -> guarded(() -> appearance_dialog_open!(win), win, "unexpected error"))
     QML.qmlfunction("applyAppearance", (maximise, maximise_local, width, height, size_local) ->
         guarded(() -> appearance_dialog_apply!(win, Bool(maximise), Bool(maximise_local), String(width),
@@ -1941,6 +1956,13 @@ function template_list()
     return model
 end
 
+# The model of the layout template names that the Rearrange menu repeats, with the role `templateName`.
+function layout_template_list()
+    model = QML.JuliaItemModel(Settings.LayoutTemplateState[], false)
+    QML.addrole!(model, "templateName", t -> t.name)
+    return model
+end
+
 # The group template named `name` in the window, or `nothing` when there is none.
 function find_group_template(win::WindowState, name::AbstractString)
     i = findfirst(t -> t.name == name, win.group_templates)
@@ -2025,6 +2047,110 @@ function delete_group_template!(win::WindowState, name::AbstractString)
     return ""
 end
 
+# The layout template named `name` in the window, or `nothing` when there is none.
+function find_layout_template(win::WindowState, name::AbstractString)
+    i = findfirst(t -> t.name == name, win.layout_templates)
+    return i === nothing ? nothing : win.layout_templates[i]
+end
+
+# The name that the Save layout template dialog suggests: "layout" followed by the least number from 1 that no layout
+# template of the window has.
+function default_layout_template_name(win::WindowState)
+    n = 1
+    while find_layout_template(win, "layout$n") !== nothing
+        n += 1
+    end
+    return "layout$n"
+end
+
+# Read the layout templates from the settings files into `win`, and set the properties and the model that the Rearrange
+# menu reads. A settings file that cannot be read, or holds an invalid template, throws `Settings.SettingsError`.
+function reload_layout_templates!(win::WindowState)
+    templates = Settings.load_layout_templates(win.locations)
+    win.layout_templates = templates
+    n = length(win.layout_template_list)
+    n > 0 && QML.remove_rows!(win.layout_template_list, 1, n)
+    for template in templates
+        push!(win.layout_template_list, template)
+    end
+    sync_mode_props!(win)
+    return nothing
+end
+
+# The rectangles of the panes of `layout`, as the tuples that the settings files hold.
+layout_tuples(layout::AbstractVector{PaneLayout.Cell}) = [(c.row, c.col, c.rows, c.cols) for c in layout]
+
+# Save the placement of the panes of the MPI tab `id` as the layout template `name`, in the local project when
+# `local_layer` is true, else in the global settings file (see `Settings.save_layout_template`). The placement of the rank
+# groups is saved only when the tab has placed them, after a group was moved or resized. Returns "" when it was saved,
+# else the message for the user, and nothing is written.
+function save_layout_template!(win::WindowState, id::Int, name::AbstractString, local_layer::Bool)
+    mpi = mpi_state(win, id, "a layout template")
+    placed = mpi.group_layout !== nothing
+    try
+        Settings.save_layout_template(win.locations, name, mpi.grid_columns, layout_tuples(mpi.layout),
+            placed ? mpi.group_columns : nothing, placed ? layout_tuples(mpi.group_layout) : nothing; local_layer)
+    catch err
+        (err isa ArgumentError || err isa Settings.SettingsError) || rethrow()
+        return err.msg
+    end
+    reload_layout_templates!(win)
+    return ""
+end
+
+# Replace the placement of the panes of the MPI tab `id` with that of the layout template `name`. Returns "" when the
+# placement was replaced, else the message for the user, and the placement is unchanged. The template is refused when it
+# does not fit the tab: it must place as many rank panes as the tab has ranks, and when it places the rank groups, as many
+# groups as the tab has. A template without a placement of the rank groups returns them to the default grid.
+function select_layout_template!(win::WindowState, id::Int, name::AbstractString)
+    mpi = mpi_state(win, id, "a layout template")
+    template = find_layout_template(win, name)
+    template === nothing && return "there is no layout template named \"$name\""
+    nranks = length(template.cells)
+    nranks == mpi.nranks || return "layout template $(repr(name)) places $nranks panes, but this tab has $(mpi.nranks) ranks"
+    layout = [PaneLayout.Cell(c...) for c in template.cells]
+    try
+        PaneLayout.check_layout(layout, template.columns)
+    catch err
+        err isa ArgumentError || rethrow()
+        return "layout template $(repr(name)) is not a valid layout: $(err.msg)"
+    end
+    group_layout = nothing
+    if template.group_cells !== nothing
+        ngroups = length(template.group_cells)
+        ngroups == length(mpi.groups) ||
+            return "layout template $(repr(name)) places $ngroups rank groups, but this tab has $(length(mpi.groups))"
+        group_layout = [PaneLayout.Cell(c...) for c in template.group_cells]
+        try
+            PaneLayout.check_layout(group_layout, template.group_columns)
+        catch err
+            err isa ArgumentError || rethrow()
+            return "layout template $(repr(name)) is not a valid layout of the rank groups: $(err.msg)"
+        end
+    end
+    mpi.layout = layout
+    mpi.grid_columns = template.columns
+    sync_layout_props!(mpi)
+    mpi.group_layout = group_layout
+    if group_layout !== nothing
+        mpi.group_columns = template.group_columns
+    end
+    sync_group_layout_props!(mpi)
+    return ""
+end
+
+# Delete the layout template `name` from the settings files. Returns "" when it was deleted, else the message for the user.
+function delete_layout_template!(win::WindowState, name::AbstractString)
+    try
+        Settings.delete_layout_template(win.locations, name)
+    catch err
+        (err isa ArgumentError || err isa Settings.SettingsError) || rethrow()
+        return err.msg
+    end
+    reload_layout_templates!(win)
+    return ""
+end
+
 function mpi_state(win::WindowState, id::Int, what::AbstractString)
     tab = win.tabs.tabs[TabSet.index_of(win.tabs, id)]
     tab.kind === :mpi || error("tab $id is not an MPI tab, so it has no $what")
@@ -2041,7 +2167,7 @@ function sync_mode_props!(win::WindowState)
     values = (modeEnabled = mpi !== nothing, mode = mpi === nothing ? "separate" : String(mpi.mode),
         primaryRank = mpi === nothing ? 0 : mpi.primary, primaryCount = mpi === nothing ? 0 : mpi.nranks,
         hasGroups = mpi !== nothing && !isempty(mpi.groups), hasGroupTemplates = !isempty(win.group_templates),
-        rearranging = mpi !== nothing && mpi.rearranging)
+        hasLayoutTemplates = !isempty(win.layout_templates), rearranging = mpi !== nothing && mpi.rearranging)
     for (key, value) in pairs(values)
         k = String(key)
         value == win.props[k] || (win.props[k] = value)

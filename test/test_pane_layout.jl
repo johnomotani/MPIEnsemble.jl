@@ -106,3 +106,11 @@ end
     layout = [PL.Cell(1, 1, 1, 3), PL.Cell(2, 1, 1, 1)]
     @test PL.resize_cell(layout, 3, 1, 1, 1) == ([PL.Cell(1, 1, 1, 1), PL.Cell(2, 1, 1, 1)], 2)
 end
+
+@testset "pane layout: check_layout accepts a placement in the grid and refuses others" begin
+    @test PL.check_layout(PL.default_layout(5, 3), 3) === nothing
+    @test PL.check_layout([PL.Cell(1, 1, 2, 2), PL.Cell(3, 1, 1, 1)], 2) === nothing
+    @test_throws ArgumentError PL.check_layout(PL.default_layout(2, 1), 0)
+    @test_throws "pane 2 reaches column 3, past the 2 columns of the grid" PL.check_layout([PL.Cell(1, 1, 1, 1), PL.Cell(1, 2, 1, 2)], 2)
+    @test_throws "panes 1 and 2 share a block" PL.check_layout([PL.Cell(1, 1, 2, 1), PL.Cell(2, 1, 1, 1)], 2)
+end

@@ -15,11 +15,12 @@ win = G.WindowState("", nothing, 3; launch_options = (launcher = Cmd(["sh", LAUN
 G.reload_shortcuts!(win)
 G.reload_appearance!(win)
 G.reload_group_templates!(win)
+G.reload_layout_templates!(win)
 G.register_functions!(win)
 G.WINDOW_OPEN[] = true
 try
     G.QML.loadqml(G.QML_MAIN; tabModel = win.tab_rows, replModel = win.repl_panes, mpiTabs = win.mpi_tabs,
-        windowProps = win.props, templateList = win.template_list)
+        windowProps = win.props, templateList = win.template_list, layoutTemplateList = win.layout_template_list)
     G.register_qml_teardown!()
     G.open_startup_tab!(win)
     tab = only(t for t in win.tabs.tabs if t.kind === :mpi)

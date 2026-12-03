@@ -8,7 +8,7 @@ square. This module does not depend on the window.
 """
 module PaneLayout
 
-export Cell, default_layout, resize_cell, move_cell, push_cell, square_columns, compact, pane_at
+export Cell, default_layout, resize_cell, move_cell, push_cell, square_columns, compact, pane_at, check_layout
 
 """
     Cell(row, col, rows, cols)
@@ -230,6 +230,25 @@ The index of the pane that covers block (`row`, `col`), or `nothing` when no pan
 function pane_at(layout::AbstractVector{Cell}, row::Integer, col::Integer)
     for (i, c) in pairs(layout)
         c.row <= row < c.row + c.rows && c.col <= col < c.col + c.cols && return i
+    end
+    return nothing
+end
+
+"""
+    check_layout(layout, columns)
+
+Throw `ArgumentError` unless `layout` is a placement of panes in a grid of `columns` columns: every pane lies within the
+columns, and no two panes share a block. The rows of the grid are not limited. Used to check a layout that comes from
+outside the window, such as a saved template, before it is applied.
+"""
+function check_layout(layout::AbstractVector{Cell}, columns::Integer)
+    columns >= 1 || throw(ArgumentError("a grid needs at least one column, not $columns"))
+    for (i, c) in pairs(layout)
+        c.col + c.cols - 1 <= columns ||
+            throw(ArgumentError("pane $i reaches column $(c.col + c.cols - 1), past the $columns columns of the grid"))
+        for j in 1:(i - 1)
+            overlaps(c, layout[j]) && throw(ArgumentError("panes $j and $i share a block"))
+        end
     end
     return nothing
 end

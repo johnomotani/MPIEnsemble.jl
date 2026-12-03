@@ -34,6 +34,7 @@ using MPIEnsemble
     include("test_rank_entry.jl")
     include("test_pane_layout.jl")
     include("test_rearrange.jl")
+    include("test_layout_templates.jl")
     include("test_settings.jl")
     include("test_settings_dialog.jl")
     include("test_appearance.jl")

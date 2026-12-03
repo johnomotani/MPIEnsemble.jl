@@ -8,7 +8,8 @@ import jlqml
 // or else the ranks of the selected or zoomed group panes. The header shows the pane's number and ranks, from
 // `groupProps.label`. The Select button adds the pane to the selection, and the Zoom button shows only this pane;
 // both are read in `groupProps` (`selected` and `zoomed`) and change through Julia.toggleGroupSelection and
-// Julia.toggleGroupZoom. The Select and Zoom shortcuts, and the pane-number entry that follows them, act on the group
+// Julia.toggleGroupZoom. Its text can be selected with the mouse (RowSelector.qml), and a middle click pastes the PRIMARY
+// selection. The Select and Zoom shortcuts, and the pane-number entry that follows them, act on the group
 // pane whose number is typed (Julia.groupShortcutKey). The Remove button takes the group out of the tab
 // (Julia.removeRankGroup), and the remaining group panes are then renumbered from 0. The pane does not report its
 // size: the ranks keep the size of their own panes. While one of its ranks has ended, a banner at the bottom of the
@@ -30,6 +31,7 @@ Rectangle {
     required property var rowModel
     required property var groupProps
 
+    readonly property real cellW: metrics.advanceWidth / 10
     readonly property real cellH: Math.ceil(metrics.height)
     property bool following: true
 
@@ -86,6 +88,8 @@ Rectangle {
             resumeFollowing()
         } else {
             var sent
+            if (!selector.isModifierKey(event.key))
+                Julia.rowSelectClear(pane.tabId, pane.groupId)
             if (Julia.isPasteChord(event.key, event.modifiers)) {
                 pasteBuffer.text = ""
                 pasteBuffer.paste()
@@ -145,13 +149,20 @@ Rectangle {
         }
     }
 
-    MouseArea {
-        anchors.fill: view
-        acceptedButtons: Qt.LeftButton
-        propagateComposedEvents: true
-        onPressed: function (mouse) {
-            pane.takeFocus()
-            mouse.accepted = false
+    RowSelector {
+        id: selector
+        view: view
+        cellW: pane.cellW
+        cellH: pane.cellH
+        onFocusRequested: pane.takeFocus()
+        onSelectStart: function (row, col) { Julia.rowSelectStart(pane.tabId, pane.groupId, row, col) }
+        onSelectExtend: function (row, col) { Julia.rowSelectExtend(pane.tabId, pane.groupId, row, col) }
+        onSelectWord: function (row, col) { Julia.rowSelectWord(pane.tabId, pane.groupId, row, col) }
+        onSelectLine: function (row) { Julia.rowSelectLine(pane.tabId, pane.groupId, row) }
+        onSelectEnd: Julia.rowSelectEnd(pane.tabId, pane.groupId)
+        onMiddlePaste: function () {
+            if (Julia.groupPasteSelection(pane.tabId, pane.groupId))
+                pane.resumeFollowing()
         }
     }
 

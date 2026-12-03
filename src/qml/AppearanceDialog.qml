@@ -34,6 +34,13 @@ Controls.Dialog {
         maximiseBox.forceActiveFocus()
     }
 
+    // Return and Enter are OK, whichever control has the focus.
+    Shortcut {
+        sequences: ["Return", "Enter"]
+        enabled: dialog.visible
+        onActivated: dialog.confirm()
+    }
+
     function confirm() {
         const error = Julia.applyAppearance(maximiseBox.checked, maximiseLocalBox.checked, widthField.text,
             heightField.text, sizeLocalBox.checked)

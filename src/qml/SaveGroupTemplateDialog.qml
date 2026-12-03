@@ -36,6 +36,13 @@ Controls.Dialog {
         field.forceActiveFocus()
     }
 
+    // Return and Enter save, whichever control has the focus.
+    Shortcut {
+        sequences: ["Return", "Enter"]
+        enabled: dialog.visible
+        onActivated: dialog.confirm()
+    }
+
     // Asks Julia to save the template, and keeps the dialog open with the message when it is refused.
     function confirm() {
         const error = Julia.saveGroupTemplate(dialog.tabId, field.text, localBox.checked)
@@ -104,7 +111,6 @@ Controls.Dialog {
             selectedTextColor: "#c0caf5"
             font.pixelSize: 14
             selectByMouse: true
-            onAccepted: dialog.confirm()
             background: Rectangle {
                 color: "#16161e"
                 radius: 3

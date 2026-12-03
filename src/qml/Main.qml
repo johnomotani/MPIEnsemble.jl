@@ -73,6 +73,13 @@ Controls.ApplicationWindow {
         modal: true
         title: "Select group template"
         standardButtons: Controls.Dialog.Ok
+
+        // Return and Enter close the dialog, as its OK button does.
+        Shortcut {
+            sequences: ["Return", "Enter"]
+            enabled: templateErrorDialog.visible
+            onActivated: templateErrorDialog.accept()
+        }
         background: Rectangle {
             color: "#1f2335"
             border.color: "#292e42"

@@ -43,6 +43,13 @@ Controls.Dialog {
         }
     }
 
+    // Return and Enter are OK, when OK is enabled, whichever control has the focus.
+    Shortcut {
+        sequences: ["Return", "Enter"]
+        enabled: dialog.visible && field.text !== "" && !dialog.previewIsError
+        onActivated: dialog.confirm()
+    }
+
     function refresh() {
         const reply = Julia.rankSpecPreview(dialog.tabId, field.text)
         const separator = reply.indexOf(":")

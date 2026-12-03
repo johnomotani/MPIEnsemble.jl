@@ -35,6 +35,13 @@ Controls.Dialog {
         selectRow.focusField()
     }
 
+    // Return and Enter are OK. Within a shortcut field they are not captured (see ShortcutRow.handleKey).
+    Shortcut {
+        sequences: ["Return", "Enter"]
+        enabled: dialog.visible
+        onActivated: dialog.confirm()
+    }
+
     function confirm() {
         const error = Julia.applyShortcuts(selectRow.text, selectRow.local, zoomRow.text, zoomRow.local,
             resetRow.text, resetRow.local)

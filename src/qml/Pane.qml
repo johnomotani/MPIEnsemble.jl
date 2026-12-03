@@ -27,7 +27,8 @@ import jlqml
 // Left-button drags select text, and Shift with a left-button press or drag moves the end of an existing
 // selection. Julia keeps the selection, so this file sends the matrix row and the column under the
 // pointer. A drag past the top or bottom edge scrolls the view a row at a time.
-// Julia makes the selected text the PRIMARY selection.
+// Julia makes the selected text the PRIMARY selection. A middle-button press pastes the PRIMARY selection, as
+// in a terminal, and sends it as Ctrl+Shift+V does.
 //
 // The scrollbar at the right draws the thumb from `props.thumbTop` and `props.thumbSize`, which are
 // fractions of the whole output. Julia maps a drag or a track click to a view position. Jump keys
@@ -295,7 +296,7 @@ Rectangle {
     MouseArea {
         id: selector
         anchors.fill: view
-        acceptedButtons: Qt.LeftButton
+        acceptedButtons: Qt.LeftButton | Qt.MiddleButton
         property int clicks: 0
         property real lastTime: 0
         property real lastX: -1000
@@ -306,6 +307,11 @@ Rectangle {
 
         onPressed: function (mouse) {
             pane.forceActiveFocus()
+            if (mouse.button === Qt.MiddleButton) {
+                dragSelects = false
+                Julia.pasteSelection(pane.paneId)
+                return
+            }
             var slot = pane.slotAt(mouse.y)
             var col = pane.colAt(mouse.x)
             dragX = mouse.x
@@ -340,7 +346,8 @@ Rectangle {
         }
 
         onReleased: function (mouse) {
-            Julia.selectionEnd(pane.paneId)
+            if (mouse.button === Qt.LeftButton)
+                Julia.selectionEnd(pane.paneId)
         }
 
         // While a drag is above or below the view, scroll one row per tick and extend the selection

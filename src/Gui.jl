@@ -585,6 +585,30 @@ function register_functions!(win::WindowState)
     QML.qmlfunction("selectionExtend", (id, slot, col) ->
         pane_call(view -> selection_op!(view, p -> select_extend!(p, Int(slot), Int(col))), win, id, nothing))
     QML.qmlfunction("selectionEnd", id -> pane_call(view -> selection_end!(view), win, id, nothing))
+    # Middle-button pastes: Julia reads PRIMARY itself, so the text does not pass through QML.
+    QML.qmlfunction("pasteSelection", id ->
+        pane_call(view -> paste_input!(win, view, primary_selection_text()), win, id, false))
+    QML.qmlfunction("combinedPasteSelection", id ->
+        tab_call(tab_id -> combined_paste!(win, tab_id, primary_selection_text()), win, id, false))
+    QML.qmlfunction("groupPasteSelection", (id, group_id) ->
+        tab_call(tab_id -> group_paste!(win, tab_id, Int(group_id), primary_selection_text()), win, id, false))
+    # The selection of the combined pane (`group_id` -1) or of a group pane of the MPI tab `id` (see `row_selection_op!`).
+    QML.qmlfunction("rowSelectStart", (id, group_id, row, col) -> tab_call(tab_id ->
+        row_selection_op!(win, tab_id, Int(group_id), view -> CombinedPanes.row_select_start!(view, row, col)),
+        win, id, nothing))
+    QML.qmlfunction("rowSelectExtend", (id, group_id, row, col) -> tab_call(tab_id ->
+        row_selection_op!(win, tab_id, Int(group_id), view -> CombinedPanes.row_select_extend!(view, row, col)),
+        win, id, nothing))
+    QML.qmlfunction("rowSelectWord", (id, group_id, row, col) -> tab_call(tab_id ->
+        row_selection_op!(win, tab_id, Int(group_id), view -> CombinedPanes.row_select_word!(view, row, col)),
+        win, id, nothing))
+    QML.qmlfunction("rowSelectLine", (id, group_id, row) -> tab_call(tab_id ->
+        row_selection_op!(win, tab_id, Int(group_id), view -> CombinedPanes.row_select_line!(view, row)),
+        win, id, nothing))
+    QML.qmlfunction("rowSelectEnd", (id, group_id) -> tab_call(tab_id ->
+        finish_row_selection!(win, tab_id, Int(group_id)), win, id, nothing))
+    QML.qmlfunction("rowSelectClear", (id, group_id) -> tab_call(tab_id ->
+        row_selection_op!(win, tab_id, Int(group_id), CombinedPanes.row_clear_selection!), win, id, nothing))
     QML.qmlfunction("selectWord", (id, slot, col) ->
         pane_call(view -> selection_end_op!(view, p -> select_word!(p, Int(slot), Int(col))), win, id, nothing))
     QML.qmlfunction("selectLine", (id, slot) ->
@@ -1669,6 +1693,31 @@ function combined_paste!(win::WindowState, id::Int, text)
     return sent
 end
 
+# The output view of the combined pane of the MPI tab `id` (`group_id` < 0), or of the rank group `group_id`, whose
+# selection the row selection calls from QML change. Returns `nothing` when the pane has no view yet.
+function row_selection_view(win::WindowState, id::Int, group_id::Int)
+    group_id < 0 && return combined_tab(win, id).combined
+    group = find_group(mpi_state(win, id, "a rank group"), group_id)
+    return group === nothing ? nothing : group.view
+end
+
+# Apply `f` to the selection of the output view of a combined or group pane, if the pane has one. Rows and columns
+# are counted from 1, as in CombinedPanes.
+function row_selection_op!(win::WindowState, id::Int, group_id::Int, f)
+    view = row_selection_view(win, id, group_id)
+    view === nothing || f(view)
+    return nothing
+end
+
+# Called from QML when a drag or click in a combined or group pane ends: the selected text becomes the PRIMARY selection,
+# if there is one.
+function finish_row_selection!(win::WindowState, id::Int, group_id::Int)
+    row_selection_op!(win, id, group_id, view -> begin
+        CombinedPanes.row_select_end!(view)
+        set_primary_selection!(CombinedPanes.row_selected_text(view))
+    end)
+end
+
 # Called from QML with the size of the combined pane of the MPI tab `id`, in pixels, and the measured cell size.
 # Every rank takes this size, so that the ranks' own lines and prompts fit the pane. A pane that has just stopped
 # being shown reports nothing.
@@ -2073,6 +2122,29 @@ function set_primary_selection!(text::Union{Nothing, String})
             p, QLatin1StringView(0, Base.unsafe_convert(Ptr{UInt8}, empty)))
     end
     return nothing
+end
+
+# The text of the PRIMARY selection, which holds the text last selected in any application, or "" when it is empty.
+# QClipboard::text(Mode) returns its QString by value, so the result is written to a buffer of the QString's size. The
+# copy is taken before the QString is emptied, which drops its reference to the shared data, as in
+# `set_primary_selection!`.
+function primary_selection_text()
+    qt_check_version()
+    clipboard = ccall(qt_symbol(:_ZN15QGuiApplication9clipboardEv), Ptr{Cvoid}, ())
+    clipboard == C_NULL && error("no clipboard: the QML application is not running")
+    qstring = Ref{NTuple{3, UInt}}((0, 0, 0))
+    empty = Ref{UInt8}(0)
+    units = UInt16[]
+    GC.@preserve qstring empty begin
+        p = Base.unsafe_convert(Ptr{Cvoid}, qstring)
+        ccall(qt_symbol(:_ZNK10QClipboard4textENS_4ModeE), Cvoid, (Ptr{Cvoid}, Ptr{Cvoid}, Cint),
+            p, clipboard, QT_CLIPBOARD_SELECTION)
+        _, data, n = qstring[]
+        n == 0 || (units = copy(unsafe_wrap(Vector{UInt16}, Ptr{UInt16}(data), Int(n))))
+        ccall(qt_symbol(:_ZN7QStringaSE13QLatin1String), Cvoid, (Ptr{Cvoid}, QLatin1StringView),
+            p, QLatin1StringView(0, Base.unsafe_convert(Ptr{UInt8}, empty)))
+    end
+    return transcode(String, units)
 end
 
 # Qt's `qVersion` (C linkage) returns the version string of the loaded QtCore.

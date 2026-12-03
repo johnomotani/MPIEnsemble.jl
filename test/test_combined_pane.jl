@@ -613,3 +613,87 @@ end
         @test !CP.publish!(view)
     end
 end
+
+@testset "rich text: visible characters, and a highlight that never crosses a tag" begin
+    sel = CP_PM.SELECTION_CSS
+    html = "<span style=\"color:red\">ab&nbsp;c</span>&amp;d"
+    @test CP.visible_chars(html) == collect("ab c&d")
+    @test CP.highlight_html(html, 2, 4) ==
+        "<span style=\"color:red\">a<span style=\"$sel\">b&nbsp;c</span></span>&amp;d"
+    @test CP.highlight_html(html, 1, 0) == html
+    # A run that starts inside one span and ends after its close tag is split at the tag.
+    crossing = "<span style=\"x\">ab</span>cd"
+    @test CP.highlight_html(crossing, 2, 3) == "<span style=\"x\">a<span style=\"$sel\">b</span></span><span style=\"$sel\">c</span>d"
+    @test_throws ArgumentError CP.visible_chars("<span")
+    @test_throws ArgumentError CP.visible_chars("a&bogus;b")
+end
+
+@testset "combined rows: selection is drawn, copied with labels, and dropped by a change at it" begin
+    s = cp_setup(2)
+    cp_print!(s, 0, "alpha beta\r\n", 10)
+    cp_print!(s, 1, "gamma delta\r\n", 11)
+    @test cp_sync!(s.view)
+    v = s.view
+    i = findfirst(r -> occursin("alpha", r), cp_text(v.rows))
+    j = findfirst(r -> occursin("gamma", r), cp_text(v.rows))
+    @test i < j
+    # The selection runs from the 'b' of "beta" to the end of the labelled line, and copies the label with its line.
+    CP.row_select_start!(v, i, 7)
+    CP.row_select_extend!(v, j, 9)
+    @test CP.row_selected_text(v) == "beta\n[1] gamma"
+    @test occursin(CP_PM.SELECTION_CSS, v.rows[i])
+    @test !occursin(CP_PM.SELECTION_CSS, v.base[i])
+    # A later line at the end of the output leaves the selection as it was.
+    cp_print!(s, 0, "later\r\n", 20)
+    @test cp_sync!(s.view)
+    @test v.selection !== nothing
+    @test CP.row_selected_text(v) == "beta\n[1] gamma"
+    # A line that comes before the selected rows changes them, so the selection is dropped.
+    cp_print!(s, 1, "early\r\n", 5)
+    @test cp_sync!(s.view)
+    @test v.selection === nothing
+    @test !any(r -> occursin(CP_PM.SELECTION_CSS, r), v.rows)
+end
+
+@testset "combined rows: word, line, click and clear" begin
+    s = cp_setup(2)
+    cp_print!(s, 0, "alpha beta\r\n", 10)
+    cp_print!(s, 1, "gamma delta\r\n", 11)
+    cp_sync!(s.view)
+    v = s.view
+    i = findfirst(r -> occursin("alpha", r), cp_text(v.rows))
+    j = findfirst(r -> occursin("gamma", r), cp_text(v.rows))
+    CP.row_select_word!(v, i, 2)
+    @test CP.row_selected_text(v) == "alpha"
+    # The label of a line of another rank is not part of a word.
+    CP.row_select_word!(v, j, 1)
+    @test v.selection === nothing
+    CP.row_select_line!(v, i)
+    @test CP.row_selected_text(v) == "alpha beta"
+    # A press that does not move leaves no selection; a word or line selection is kept.
+    CP.row_select_start!(v, i, 2)
+    CP.row_select_end!(v)
+    @test v.selection === nothing
+    CP.row_select_line!(v, i)
+    CP.row_select_end!(v)
+    @test CP.row_selected_text(v) == "alpha beta"
+    CP.row_clear_selection!(v)
+    @test CP.row_selected_text(v) === nothing
+    @test !any(r -> occursin(CP_PM.SELECTION_CSS, r), v.rows)
+    # A column past the end of a row selects up to its end; a row outside the view is an error.
+    CP.row_select_start!(v, i, 99)
+    CP.row_select_extend!(v, i, 1)
+    @test CP.row_selected_text(v) == "alpha beta"
+    @test_throws ArgumentError CP.row_select_start!(v, length(v.rows) + 1, 1)
+end
+
+@testset "combined rows: the labels of other ranks are copied with their lines" begin
+    s = cp_setup(2)
+    cp_print!(s, 0, "alpha beta\r\n", 10)
+    cp_print!(s, 1, "gamma delta\r\n", 11)
+    cp_sync!(s.view)
+    v = s.view
+    j = findfirst(r -> occursin("gamma", r), cp_text(v.rows))
+    CP.row_select_line!(v, j)
+    @test CP.row_selected_text(v) == "[1] gamma delta"
+end

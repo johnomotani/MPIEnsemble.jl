@@ -15,9 +15,10 @@ import jlqml
 //
 // The pane holds keyboard focus when its owner gives it. Each key press goes to Julia, which sends it to every rank;
 // the event is accepted only when Julia reports that it sent something. Ctrl+Shift+V reads the clipboard through
-// `pasteBuffer`, a hidden TextEdit, and sends the text. The pane has no selection, Select box or Zoom button: the
-// rows belong to no single rank. While one of the ranks has ended, a banner at the bottom of the output says how
-// they ended (`endText`, which Gui.jl sets).
+// `pasteBuffer`, a hidden TextEdit, and sends the text. The pane has no Select box or Zoom button: the rows belong to
+// no single rank. Its text can be selected with the mouse (RowSelector.qml), and a middle click pastes the PRIMARY
+// selection. Julia keeps the selection (see CombinedPanes.jl), and the ranks give no input for it. While one of the
+// ranks has ended, a banner at the bottom of the output says how they ended (`endText`, which Gui.jl sets).
 Rectangle {
     id: pane
     color: "#24283b"
@@ -85,6 +86,8 @@ Rectangle {
             resumeFollowing()
         } else {
             var sent
+            if (!selector.isModifierKey(event.key))
+                Julia.rowSelectClear(pane.tabId, -1)
             if (Julia.isPasteChord(event.key, event.modifiers)) {
                 pasteBuffer.text = ""
                 pasteBuffer.paste()
@@ -154,13 +157,20 @@ Rectangle {
         }
     }
 
-    MouseArea {
-        anchors.fill: view
-        acceptedButtons: Qt.LeftButton
-        propagateComposedEvents: true
-        onPressed: function (mouse) {
-            pane.forceActiveFocus()
-            mouse.accepted = false
+    RowSelector {
+        id: selector
+        view: view
+        cellW: pane.cellW
+        cellH: pane.cellH
+        onFocusRequested: pane.forceActiveFocus()
+        onSelectStart: function (row, col) { Julia.rowSelectStart(pane.tabId, -1, row, col) }
+        onSelectExtend: function (row, col) { Julia.rowSelectExtend(pane.tabId, -1, row, col) }
+        onSelectWord: function (row, col) { Julia.rowSelectWord(pane.tabId, -1, row, col) }
+        onSelectLine: function (row) { Julia.rowSelectLine(pane.tabId, -1, row) }
+        onSelectEnd: Julia.rowSelectEnd(pane.tabId, -1)
+        onMiddlePaste: function () {
+            if (Julia.combinedPasteSelection(pane.tabId))
+                pane.resumeFollowing()
         }
     }
 

@@ -29,9 +29,9 @@ export capture_shortcut, shortcut_action, Locations, LocalProject, ShortcutState
 const PACKAGE_NAME = "MPIEnsemble"
 
 # The actions that have a shortcut, in the order that the dialog lists them.
-const ACTIONS = (:select, :zoom, :reset)
-const LABELS = Dict(:select => "Select", :zoom => "Zoom", :reset => "Reset")
-const DEFAULTS = Dict(:select => "F1", :zoom => "F2", :reset => "F3")
+const ACTIONS = (:select, :zoom, :reset, :reset_layout)
+const LABELS = Dict(:select => "Select", :zoom => "Zoom", :reset => "Reset view", :reset_layout => "Reset layout")
+const DEFAULTS = Dict(:select => "F1", :zoom => "F2", :reset => "F3", :reset_layout => "F4")
 
 const GLOBAL_FILE_NAME = "mpiensemble.toml"
 const GLOBAL_TABLE = "shortcuts"

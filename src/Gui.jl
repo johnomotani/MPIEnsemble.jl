@@ -203,6 +203,7 @@ function MpiTab(nranks::Int, command::Vector{String} = String[])
     props["entryError"] = ""
     props["routing"] = ""
     props["canReset"] = false
+    props["canResetLayout"] = false
     props["combined"] = false
     props["combinedTitle"] = ""
     props["combinedEndText"] = ""
@@ -643,6 +644,7 @@ function register_functions!(win::WindowState)
     QML.qmlfunction("toggleRank", id -> pane_call(view -> toggle_rank_pane!(win, view), win, id, nothing))
     QML.qmlfunction("toggleZoom", id -> pane_call(view -> toggle_zoom_pane!(win, view), win, id, nothing))
     QML.qmlfunction("resetSelection", id -> tab_call(tab_id -> reset_selection_tab!(win, tab_id), win, id, nothing))
+    QML.qmlfunction("resetLayout", id -> tab_call(tab_id -> reset_layout_tab!(win, tab_id), win, id, nothing))
     QML.qmlfunction("setMode", (id, mode) -> tab_call(tab_id -> set_mode_tab!(win, tab_id, String(mode)), win, id, nothing))
     QML.qmlfunction("setRearranging", (id, on) ->
         tab_call(tab_id -> set_rearranging_tab!(win, tab_id, Bool(on)), win, id, nothing))
@@ -671,11 +673,12 @@ function register_functions!(win::WindowState)
     QML.qmlfunction("openShortcuts", () -> guarded(() -> shortcut_dialog_open!(win), win, "unexpected error"))
     QML.qmlfunction("captureShortcut", (key, modifiers) ->
         guarded(() -> capture_key_result(key, modifiers), win, "error:unexpected error"))
-    QML.qmlfunction("applyShortcuts", (select, select_local, zoom, zoom_local, reset, reset_local) ->
-        guarded(() -> shortcut_dialog_apply!(win, Dict{Symbol, Tuple{String, Bool}}(
+    QML.qmlfunction("applyShortcuts", (select, select_local, zoom, zoom_local, reset, reset_local, reset_layout,
+            reset_layout_local) -> guarded(() -> shortcut_dialog_apply!(win, Dict{Symbol, Tuple{String, Bool}}(
             :select => (String(select), Bool(select_local)),
             :zoom => (String(zoom), Bool(zoom_local)),
-            :reset => (String(reset), Bool(reset_local)))), win, "unexpected error"))
+            :reset => (String(reset), Bool(reset_local)),
+            :reset_layout => (String(reset_layout), Bool(reset_layout_local)))), win, "unexpected error"))
     QML.qmlfunction("addRankGroup", (id, text) -> guarded(
         () -> add_rank_group!(win, Int(id), String(text)), win, "unexpected error"))
     QML.qmlfunction("groupKey", (id, group_id, key, text, modifiers) -> guarded(
@@ -1357,6 +1360,30 @@ function reset_selection!(win::WindowState, mpi::MpiTab)
         empty!(mpi.selected)
     end
     sync_selection_props!(mpi)
+    return nothing
+end
+
+# Reset the placement of the panes that the mode of the MPI tab shows, to the placement before any rearranging (see
+# `reset_layout_tab!`). In the separate mode the rank panes return to the default grid in rank order, and in the groups
+# mode the group panes return to the default grid of the groups. The combined mode has no pane to place, so it does
+# nothing. Any pane that is zoomed stays zoomed.
+function reset_layout!(mpi::MpiTab)
+    if mpi.mode === :separate
+        mpi.layout = PaneLayout.default_layout(mpi.nranks, rank_columns(mpi.nranks))
+        mpi.grid_columns = rank_columns(mpi.nranks)
+        sync_layout_props!(mpi)
+    elseif mpi.mode === :groups
+        mpi.group_layout = nothing
+        sync_group_layout_props!(mpi)
+    end
+    return nothing
+end
+
+# Reset the placement of the MPI tab `id` (see `reset_layout!`). Throws if tab `id` is not an MPI tab.
+function reset_layout_tab!(win::WindowState, id::Int)
+    tab = win.tabs.tabs[TabSet.index_of(win.tabs, id)]
+    tab.kind === :mpi || error("tab $id is not an MPI tab, so it has no layout to reset")
+    reset_layout!(tab.state)
     return nothing
 end
 
@@ -2225,6 +2252,8 @@ function sync_selection_props!(mpi::MpiTab)
         !isempty(mpi.selected) || mpi.zoomed !== nothing
     end
     can_reset == mpi.props["canReset"] || (mpi.props["canReset"] = can_reset)
+    can_reset_layout = mpi.mode !== :combined
+    can_reset_layout == mpi.props["canResetLayout"] || (mpi.props["canResetLayout"] = can_reset_layout)
     return nothing
 end
 
@@ -2308,15 +2337,15 @@ function shortcut_key_pane!(win::WindowState, view::TabView, key::Integer, modif
 end
 
 # Handle a key press in the MPI tab `mpi` (see `shortcut_key_pane!`). Returns whether the key was handled.
-# The Reset shortcut is handled here, not by `RankEntry`: it cancels the entry in progress, if any, and clears the
-# selection, whether or not anything is selected.
+# The Reset view and Reset layout shortcuts are handled here, not by `RankEntry`: each cancels the entry in progress, if any,
+# then resets the selection or the layout, whether or not anything is selected.
 function shortcut_key!(win::WindowState, mpi::MpiTab, key::Integer, modifiers::Integer)
     action = Settings.shortcut_action(key, modifiers, win.shortcuts)
-    if action === :reset
+    if action === :reset || action === :reset_layout
         mpi.entry = nothing
         mpi.entry_error = nothing
         sync_entry_props!(mpi)
-        reset_selection!(win, mpi)
+        action === :reset ? reset_selection!(win, mpi) : reset_layout!(mpi)
         return true
     end
     next, outcome = RankEntry.key_step(mpi.entry, key, modifiers, action)
@@ -2483,6 +2512,10 @@ function reload_shortcuts!(win::WindowState)
     return nothing
 end
 
+# The prefix of the properties that the Shortcuts dialog reads for action `a`, such as "shortcutResetLayout" for the
+# label "Reset layout".
+shortcut_property(a::Symbol) = "shortcut" * join(uppercasefirst.(split(Settings.LABELS[a])))
+
 # Set the properties that the Shortcuts dialog reads. For each action these are its effective shortcut, where it
 # comes from, its value without the local layer, and whether it has a local value. `localAvailable` says whether a
 # shortcut can be stored in the local project, `localReason` says why not, and `localRule` says which rule chose the
@@ -2490,7 +2523,7 @@ end
 function sync_shortcut_props!(win::WindowState)
     for a in Settings.ACTIONS
         st = win.shortcuts[a]
-        name = "shortcut" * Settings.LABELS[a]
+        name = shortcut_property(a)
         win.props[name] = st.value
         win.props[name * "Source"] = Settings.source_label(st.source)
         win.props[name * "Inherited"] = st.inherited

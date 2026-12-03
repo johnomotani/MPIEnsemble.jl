@@ -236,3 +236,49 @@ end
     end
     @test mt_fake_processes_gone()
 end
+
+@testset "Reset layout: the rank panes and the group panes return to the default placement" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, 5; launch_options = MT_OPTIONS)
+        try
+            mpi = ra_start!(win)
+            tab_id = ra_mpi_tab(win).id
+            default = MT_GUI.PaneLayout.default_layout(5, 3)
+            @test mpi.props["canResetLayout"] == true
+            MT_GUI.set_rearranging!(win, mpi, true)
+            MT_GUI.move_rank!(mpi, 4, 0)
+            @test mpi.layout != default
+
+            # The Reset layout shortcut is F4, and it works from a rank pane.
+            @test rs_press(win, MPIEnsemble.KeyMap.KEY_F1 + 3)
+            @test mpi.layout == default
+            @test mpi.grid_columns == 3
+            @test ra_cell(mpi.views[5]) == (1, 1, 1, 1)
+
+            # The button does the same, and a placement that was already the default is left as it is.
+            MT_GUI.resize_rank!(mpi, 0, 2, 2)
+            @test MT_GUI.reset_layout_tab!(win, tab_id) === nothing
+            @test mpi.layout == default
+            @test MT_GUI.reset_layout_tab!(win, tab_id) === nothing
+            @test mpi.layout == default
+
+            # In the groups mode the groups return to the default grid, and the rank panes are not changed.
+            MT_GUI.add_rank_group!(win, tab_id, "0,1")
+            MT_GUI.add_rank_group!(win, tab_id, "2")
+            MT_GUI.add_rank_group!(win, tab_id, "3,4")
+            g1 = mpi.groups[1].id
+            MT_GUI.resize_group!(mpi, g1, 1, 2)
+            @test mpi.group_layout !== nothing
+            @test mpi.mode === :groups
+            @test_throws "the rank panes of this tab can be moved only in the separate mode" MT_GUI.resize_rank!(mpi, 0, 1, 2)
+            rank_layout = copy(mpi.layout)
+            @test rs_press(win, MPIEnsemble.KeyMap.KEY_F1 + 3)
+            @test mpi.group_layout === nothing
+            @test mpi.props["groupColumns"] == 2
+            @test mpi.layout == rank_layout
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+    @test mt_fake_processes_gone()
+end

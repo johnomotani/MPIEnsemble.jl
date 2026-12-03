@@ -2,9 +2,9 @@ import QtQuick
 import QtQuick.Controls as Controls
 import jlqml
 
-// Modal dialog that shows and edits the keyboard shortcuts of the window's actions: Select, Zoom and Reset. Each
-// shortcut has a field, a 'Store for this project only' box and a note of where its current value comes from. The
-// dialog is opened from the Settings menu in Main.qml. Opening it calls Julia.openShortcuts, which reads the settings
+// Modal dialog that shows and edits the keyboard shortcuts of the window's actions: Select, Zoom, Reset view and
+// Reset layout. Each shortcut has a field, a 'Store for this project only' box and a note of where its current value
+// comes from. The dialog is opened from the Settings menu in Main.qml. Opening it calls Julia.openShortcuts, which reads the settings
 // files again, and OK calls Julia.applyShortcuts with each field's text and box. Julia returns an error text, which
 // the dialog shows while it stays open, or "" when the shortcuts were stored and the dialog closes. Cancel, or
 // Escape, changes nothing.
@@ -31,7 +31,8 @@ Controls.Dialog {
         dialog.errorText = Julia.openShortcuts()
         selectRow.load(windowProps.shortcutSelect, windowProps.shortcutSelectLocal)
         zoomRow.load(windowProps.shortcutZoom, windowProps.shortcutZoomLocal)
-        resetRow.load(windowProps.shortcutReset, windowProps.shortcutResetLocal)
+        resetRow.load(windowProps.shortcutResetView, windowProps.shortcutResetViewLocal)
+        resetLayoutRow.load(windowProps.shortcutResetLayout, windowProps.shortcutResetLayoutLocal)
         selectRow.focusField()
     }
 
@@ -44,7 +45,7 @@ Controls.Dialog {
 
     function confirm() {
         const error = Julia.applyShortcuts(selectRow.text, selectRow.local, zoomRow.text, zoomRow.local,
-            resetRow.text, resetRow.local)
+            resetRow.text, resetRow.local, resetLayoutRow.text, resetLayoutRow.local)
         if (error === "")
             dialog.accept()
         else
@@ -249,9 +250,17 @@ Controls.Dialog {
         ShortcutRow {
             id: resetRow
             width: parent.width
-            label: "Reset"
-            source: windowProps.shortcutResetSource
-            inheritedValue: windowProps.shortcutResetInherited
+            label: "Reset view"
+            source: windowProps.shortcutResetViewSource
+            inheritedValue: windowProps.shortcutResetViewInherited
+        }
+
+        ShortcutRow {
+            id: resetLayoutRow
+            width: parent.width
+            label: "Reset layout"
+            source: windowProps.shortcutResetLayoutSource
+            inheritedValue: windowProps.shortcutResetLayoutInherited
         }
 
         // Where the local values are kept and which rule chose the project, or why they cannot be stored.

@@ -260,9 +260,9 @@ Item {
             id: barMessage
             anchors.left: parent.left
             anchors.right: parent.right
-            // Leaves room for the Reset button (80 pixels wide) and for Kill MPI or Restart MPI (at most 112 pixels
-            // wide), each with a gap of 12 pixels.
-            anchors.rightMargin: 216
+            // Leaves room for the Reset view and Reset layout buttons (88 and 96 pixels wide) and for Kill MPI or
+            // Restart MPI (at most 112 pixels wide), each with a gap of 12 pixels.
+            anchors.rightMargin: 332
             anchors.verticalCenter: parent.verticalCenter
             // While the pane-number entry is open, the bar shows its prompt, and then the error of its last key.
             // Otherwise it shows the job's message, or else which ranks receive input while they are not all.
@@ -276,17 +276,17 @@ Item {
         }
 
         // The buttons take no keyboard focus, so that the focus stays in a rank pane, where the shortcuts are read.
-        // Clears the selection, so that input reaches every rank again. It is enabled while a rank is selected, and
-        // is placed to the left of Kill MPI and Restart MPI. A zoom is not changed by it.
+        // Reset view clears the selection, so that input reaches every rank again. It is enabled while a rank is
+        // selected, and is placed to the left of Kill MPI and Restart MPI. A zoom is not changed by it.
         Controls.Button {
             id: resetButton
             anchors.right: parent.right
-            anchors.rightMargin: 124
+            anchors.rightMargin: 224
             anchors.verticalCenter: parent.verticalCenter
             focusPolicy: Qt.NoFocus
             enabled: mpiTab.mpiProps.canReset
-            text: "Reset"
-            implicitWidth: 80
+            text: "Reset view"
+            implicitWidth: 88
             implicitHeight: 28
             onClicked: Julia.resetSelection(mpiTab.tabId)
 
@@ -300,6 +300,35 @@ Item {
             background: Rectangle {
                 radius: 3
                 color: resetButton.enabled && resetButton.down ? "#1f2335" : resetButton.enabled ? "#292e42" : "#1f2335"
+                border.color: "#292e42"
+            }
+        }
+
+        // Puts the rank panes back in the default grid, or the group panes in the default grid of the groups, for the
+        // mode that is shown (see `Julia.resetLayout`). It is enabled in the separate and groups modes.
+        Controls.Button {
+            id: resetLayoutButton
+            anchors.right: parent.right
+            anchors.rightMargin: 124
+            anchors.verticalCenter: parent.verticalCenter
+            focusPolicy: Qt.NoFocus
+            enabled: mpiTab.mpiProps.canResetLayout
+            text: "Reset layout"
+            implicitWidth: 96
+            implicitHeight: 28
+            onClicked: Julia.resetLayout(mpiTab.tabId)
+
+            contentItem: Text {
+                text: resetLayoutButton.text
+                color: resetLayoutButton.enabled ? "#c0caf5" : "#565f89"
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                font.pixelSize: 13
+            }
+            background: Rectangle {
+                radius: 3
+                color: resetLayoutButton.enabled && resetLayoutButton.down ? "#1f2335"
+                    : resetLayoutButton.enabled ? "#292e42" : "#1f2335"
                 border.color: "#292e42"
             }
         }

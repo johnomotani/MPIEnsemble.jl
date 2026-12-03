@@ -23,8 +23,9 @@ function sd_locations(; with_project::Bool = true)
     return MPIEnsemble.Settings.Locations(global_file = global_file, project = chosen), root
 end
 
-sd_drafts(select, zoom, reset; local_flags = (false, false, false)) = Dict{Symbol, Tuple{String, Bool}}(
-    :select => (select, local_flags[1]), :zoom => (zoom, local_flags[2]), :reset => (reset, local_flags[3]))
+sd_drafts(select, zoom, reset; reset_layout = "F4", local_flags = (false, false, false, false)) =
+    Dict{Symbol, Tuple{String, Bool}}(:select => (select, local_flags[1]), :zoom => (zoom, local_flags[2]),
+        :reset => (reset, local_flags[3]), :reset_layout => (reset_layout, get(local_flags, 4, false)))
 
 # The exception that `f` throws, or `nothing` if it returns.
 function sd_thrown(f)
@@ -41,7 +42,9 @@ end
     win = SD_GUI.WindowState("", nothing, nothing; locations)
     @test win.props["shortcutSelect"] == "F1"
     @test win.props["shortcutZoom"] == "F2"
-    @test win.props["shortcutReset"] == "F3"
+    @test win.props["shortcutResetView"] == "F3"
+    @test win.props["shortcutResetLayout"] == "F4"
+    @test win.props["shortcutResetLayoutSource"] == "built-in default"
     @test win.props["shortcutSelectSource"] == "built-in default"
     @test win.props["shortcutSelectLocal"] == false
     @test win.props["localAvailable"] == true

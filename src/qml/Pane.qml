@@ -501,6 +501,34 @@ Rectangle {
         Controls.ToolTip.text: props.selected ? "Remove this rank from the selection" : "Add this rank to the selection"
     }
 
+    // Rearranging (Julia.setRearranging): a rank pane whose tab can be rearranged has the handles of RearrangeHandles.qml.
+    property bool rearrangeable: false
+    property real gridSpacing: 8
+    // The pane's block in its grid, zero-based, and the number of rows and columns that it spans (see Julia.moveRank).
+    readonly property int gridRow: props.gridRow || 0
+    readonly property int gridColumn: props.gridColumn || 0
+    readonly property int gridRowSpan: props.gridRowSpan || 1
+    readonly property int gridColumnSpan: props.gridColumnSpan || 1
+    signal moveDragged(real sceneX, real sceneY)
+    signal moveDropped(real sceneX, real sceneY)
+    signal resizeDragged(int rows, int cols, real width, real height)
+    signal resizeRequested(int rows, int cols)
+    signal rearrangeReleased()
+
+    RearrangeHandles {
+        anchors.fill: parent
+        active: pane.rankPane && pane.rearrangeable
+        // REPL panes have no grid placement, and their handles are hidden, so the spans default to one block.
+        rowSpan: props.gridRowSpan || 1
+        colSpan: props.gridColumnSpan || 1
+        gridSpacing: pane.gridSpacing
+        onMoveDragged: (sceneX, sceneY) => pane.moveDragged(sceneX, sceneY)
+        onMoveDropped: (sceneX, sceneY) => pane.moveDropped(sceneX, sceneY)
+        onResizeDragged: (rows, cols, width, height) => pane.resizeDragged(rows, cols, width, height)
+        onResizeRequested: (rows, cols) => pane.resizeRequested(rows, cols)
+        onReleased: pane.rearrangeReleased()
+    }
+
     // Shown after the REPL has ended, or after a rank's connection has failed. It lies over the bottom of the
     // output, which stays scrollable and selectable beneath it. Return also restarts (see Keys.onPressed).
     Rectangle {

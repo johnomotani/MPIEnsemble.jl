@@ -48,13 +48,14 @@ end
 st_values(states) = Dict(a => st.value for (a, st) in states)
 
 # The drafts that the dialog sends: every action with its text and the local box.
-st_drafts(select, zoom, reset; local_flags = (false, false, false)) = Dict(
-    :select => (select, local_flags[1]), :zoom => (zoom, local_flags[2]), :reset => (reset, local_flags[3]))
+st_drafts(select, zoom, reset; reset_layout = "F4", local_flags = (false, false, false, false)) = Dict(
+    :select => (select, local_flags[1]), :zoom => (zoom, local_flags[2]), :reset => (reset, local_flags[3]),
+    :reset_layout => (reset_layout, get(local_flags, 4, false)))
 
-@testset "settings: the built-in defaults are F1, F2 and F3, and no file is created" begin
+@testset "settings: the built-in defaults are F1 to F4, and no file is created" begin
     root = st_root()
     states = ST.load_shortcuts(st_locations(root))
-    @test st_values(states) == Dict(:select => "F1", :zoom => "F2", :reset => "F3")
+    @test st_values(states) == Dict(:select => "F1", :zoom => "F2", :reset => "F3", :reset_layout => "F4")
     @test all(st.source === :default for st in values(states))
     @test all(st.inherited == st.value for st in values(states))
     @test ST.source_label(:default) == "built-in default"
@@ -179,7 +180,7 @@ end
     write(st_global(root), "[shortcuts]\nzoom = \"Alt-Z\"\nreset = \"Ctrl-R\"\n")
     write(joinpath(root, "project", "LocalPreferences.toml"), "[MPIEnsemble]\nshortcut_zoom = \"Shift-F6\"\n")
     states = ST.load_shortcuts(st_locations(root; project))
-    @test st_values(states) == Dict(:select => "F1", :zoom => "Shift+F6", :reset => "Ctrl+R")
+    @test st_values(states) == Dict(:select => "F1", :zoom => "Shift+F6", :reset => "Ctrl+R", :reset_layout => "F4")
     @test [states[a].source for a in (:select, :zoom, :reset)] == [:default, :local, :global]
 end
 
@@ -189,8 +190,8 @@ end
     write(st_global(root), "[shortcuts]\nselct = \"F5\"\n")
     err = st_thrown(() -> ST.load_shortcuts(st_locations(root)))
     @test err isa ST.SettingsError
-    @test err.msg == "$(st_global(root)): key shortcuts.selct is not a shortcut; valid keys: select, zoom, reset"
-    @test err == st_thrown(() -> ST.apply_shortcuts(st_locations(root), st_drafts("F4", "F2", "F3")))
+    @test err.msg == "$(st_global(root)): key shortcuts.selct is not a shortcut; valid keys: select, zoom, reset, reset_layout"
+    @test err == st_thrown(() -> ST.apply_shortcuts(st_locations(root), st_drafts("F5", "F2", "F3")))
     @test read(st_global(root), String) == "[shortcuts]\nselct = \"F5\"\n"
 end
 
@@ -202,7 +203,7 @@ end
     err = st_thrown(() -> ST.load_shortcuts(st_locations(root; project)))
     @test err isa ST.SettingsError
     @test err.msg == "$file: key MPIEnsemble.shortcut_bogus is not a shortcut setting; " *
-        "valid keys: shortcut_select, shortcut_zoom, shortcut_reset"
+        "valid keys: shortcut_select, shortcut_zoom, shortcut_reset, shortcut_reset_layout"
     # Other keys of the package's table are not shortcuts, so they are not an error.
     write(file, "[MPIEnsemble]\nother_pref = 1\nshortcut_zoom = \"F7\"\n")
     @test ST.load_shortcuts(st_locations(root; project))[:zoom].value == "F7"
@@ -253,7 +254,7 @@ end
     write(st_global(dir), "[shortcuts]\nselect = \"F3\"\n")
     err = st_thrown(() -> ST.load_shortcuts(st_locations(dir)))
     @test err isa ST.SettingsError
-    @test occursin("Select and Reset both use F3", err.msg)
+    @test occursin("Select and Reset view both use F3", err.msg)
 end
 
 @testset "settings: applying drafts writes only the changed global values and keeps other keys" begin
@@ -261,7 +262,7 @@ end
     mkpath(dirname(st_global(root)))
     write(st_global(root), "other = 1\n\n[colours]\naccent = \"blue\"\n\n[shortcuts]\n")
     states = ST.apply_shortcuts(st_locations(root), st_drafts("F5", "F2", "F3"))
-    @test st_values(states) == Dict(:select => "F5", :zoom => "F2", :reset => "F3")
+    @test st_values(states) == Dict(:select => "F5", :zoom => "F2", :reset => "F3", :reset_layout => "F4")
     @test states[:select].source === :global
     @test states[:zoom].source === :default
     data = TOML.parsefile(st_global(root))
@@ -275,9 +276,9 @@ end
     root = st_root()
     locations = st_locations(root)
     @test !ispath(dirname(locations.global_file))
-    ST.apply_shortcuts(locations, st_drafts("F4", "F2", "F3"))
+    ST.apply_shortcuts(locations, st_drafts("F5", "F2", "F3"))
     @test isfile(locations.global_file)
-    @test TOML.parsefile(locations.global_file)["shortcuts"] == Dict("select" => "F4")
+    @test TOML.parsefile(locations.global_file)["shortcuts"] == Dict("select" => "F5")
     @test readdir(dirname(locations.global_file)) == ["mpiensemble.toml"]
     @test filemode(locations.global_file) & 0o777 == 0o644
     chmod(locations.global_file, 0o640)
@@ -289,7 +290,7 @@ end
     root = st_root()
     mkpath(dirname(st_global(root)))
     write(st_global(root), "[shortcuts\n")
-    err = st_thrown(() -> ST.apply_shortcuts(st_locations(root), st_drafts("F4", "F2", "F3")))
+    err = st_thrown(() -> ST.apply_shortcuts(st_locations(root), st_drafts("F5", "F2", "F3")))
     @test err isa ST.SettingsError
     @test read(st_global(root), String) == "[shortcuts\n"
     @test readdir(dirname(st_global(root))) == ["mpiensemble.toml"]
@@ -303,7 +304,7 @@ end
     write(file, "[other]\nkey = \"kept\"\n\n[MPIEnsemble]\nother_pref = 2\n")
     states = ST.apply_shortcuts(st_locations(root; project), st_drafts("F9", "F2", "F3";
         local_flags = (true, true, false)))
-    @test st_values(states) == Dict(:select => "F9", :zoom => "F2", :reset => "F3")
+    @test st_values(states) == Dict(:select => "F9", :zoom => "F2", :reset => "F3", :reset_layout => "F4")
     @test states[:select].source === :local
     # A local value equal to the inherited value is still stored: the box is a pin.
     @test states[:zoom].source === :local
@@ -333,7 +334,7 @@ end
     mkpath(dirname(st_global(root)))
     write(st_global(root), "[shortcuts]\nzoom = \"F6\"\n")
     states = ST.apply_shortcuts(st_locations(root; project), st_drafts("F1", "F6", "F3"))
-    @test st_values(states) == Dict(:select => "F1", :zoom => "F6", :reset => "F3")
+    @test st_values(states) == Dict(:select => "F1", :zoom => "F6", :reset => "F3", :reset_layout => "F4")
     @test states[:select].source === :default
     @test states[:zoom].source === :global
     @test !ispath(joinpath(root, "project", "LocalPreferences.toml"))
@@ -346,7 +347,7 @@ end
     err = st_thrown(() -> ST.apply_shortcuts(st_locations(root; project), st_drafts("F9", "Ctrl+Q", "Escape";
         local_flags = (true, false, false))))
     @test err isa ArgumentError
-    @test occursin("Reset: ", err.msg)
+    @test occursin("Reset view: ", err.msg)
     @test !ispath(joinpath(root, "project", "LocalPreferences.toml"))
     @test !ispath(st_global(root))
 end

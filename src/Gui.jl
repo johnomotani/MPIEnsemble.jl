@@ -20,6 +20,7 @@ import ..ReplPane
 import ..TabSet
 import ..Settings
 import ..RankEntry
+import ..PaneLayout
 import ..CombinedPanes
 import ..MpiLauncher
 import ..RankSpec: split_command, shell_join, parse_rank_spec
@@ -168,6 +169,16 @@ mutable struct MpiTab
     # The ids of the group panes that are selected, and the id of the zoomed group pane, or `nothing`.
     const selected_groups::Set{Int}
     zoomed_group::Union{Nothing, Int}
+    # The block that each rank pane occupies, indexed by rank + 1 (see `PaneLayout`), and whether the Rearrange panes
+    # item is ticked. A pane can be moved or resized only while `rearranging` is true (see `check_rearrangeable`).
+    layout::Vector{PaneLayout.Cell}
+    rearranging::Bool
+    # The blocks of the rank groups, in the order of `groups`, and the columns of their grid. Both are `nothing` and 1 until
+    # a group is moved or resized, after which the blocks are kept here (see `group_grid`).
+    group_layout::Union{Nothing, Vector{PaneLayout.Cell}}
+    group_columns::Int
+    # The number of columns of the rank grid. It grows as panes are moved or resized (see `PaneLayout.square_columns`).
+    grid_columns::Int
 end
 
 # A model of the rows of a combined view or a group pane, with the role that QML reads.
@@ -192,18 +203,22 @@ function MpiTab(nranks::Int, command::Vector{String} = String[])
     props["entryError"] = ""
     props["routing"] = ""
     props["canReset"] = false
+    props["canResetLayout"] = false
     props["combined"] = false
     props["combinedTitle"] = ""
     props["combinedEndText"] = ""
     props["groupMode"] = false
     props["groupZoomed"] = false
+    props["rearranging"] = false
+    props["groupColumns"] = 1
     group_list = QML.JuliaItemModel(RankGroup[], false)
     QML.addrole!(group_list, "groupId", g -> g.id)
     QML.addrole!(group_list, "groupRows", g -> QML.QVariant(g.rows))
     QML.addrole!(group_list, "groupProps", g -> QML.QVariant(g.props.propertymap))
     return MpiTab(nranks, command, TabView[], pane_model(), props, :starting, nothing, nothing, nothing, nothing,
         Set{Int}(), nothing, nothing, nothing, :separate, 0, row_model(), nothing, UInt64[], RankGroup[], group_list, 0,
-        Set{Int}(), nothing)
+        Set{Int}(), nothing, PaneLayout.default_layout(nranks, rank_columns(nranks)), false,
+        nothing, 1, rank_columns(nranks))
 end
 
 # The command of an MPI tab as the tab shows it. The default command is named as such.
@@ -248,6 +263,10 @@ mutable struct WindowState
     # repeats (see `reload_group_templates!`).
     group_templates::Vector{Settings.GroupTemplateState}
     const template_list::Any
+    # The layout templates in the settings files, sorted by name, and the model of their names that the Rearrange menu
+    # repeats (see `reload_layout_templates!`).
+    layout_templates::Vector{Settings.LayoutTemplateState}
+    const layout_template_list::Any
 end
 
 function WindowState(startup_input::AbstractString, tall_rows::Union{Nothing, Int},
@@ -271,13 +290,16 @@ function WindowState(startup_input::AbstractString, tall_rows::Union{Nothing, In
     props["primaryCount"] = 0
     props["hasGroups"] = false
     props["hasGroupTemplates"] = false
+    props["hasLayoutTemplates"] = false
+    props["rearranging"] = false
     rows = QML.JuliaItemModel(TabSet.Tab[], false)
     QML.addrole!(rows, "tabId", t -> t.id)
     QML.addrole!(rows, "tabTitle", t -> TabSet.tab_label(t, tab_ended(t)))
     QML.addrole!(rows, "ended", tab_ended)
     win = WindowState(TabSet.Tabs(), Dict{Int, TabView}(), Set{Int}(), rows, pane_model(), mpi_tab_model(),
         props, tall_rows, String(startup_input), launch_options, rank_count, command, true, Int[], nothing, 0, 1,
-        locations, Settings.default_shortcuts(), Settings.default_appearance(), Settings.GroupTemplateState[], template_list())
+        locations, Settings.default_shortcuts(), Settings.default_appearance(), Settings.GroupTemplateState[], template_list(),
+        Settings.LayoutTemplateState[], layout_template_list())
     sync_shortcut_props!(win)
     sync_appearance_props!(win)
     return win
@@ -538,11 +560,13 @@ function run_single_repl(; startup_input::AbstractString = "", tall_rows = nothi
     reload_shortcuts!(win)
     reload_appearance!(win)
     reload_group_templates!(win)
+    reload_layout_templates!(win)
     register_functions!(win)
     WINDOW_OPEN[] = true
     try
         QML.loadqml(QML_MAIN; tabModel = win.tab_rows, replModel = win.repl_panes, mpiTabs = win.mpi_tabs,
-            windowProps = win.props, templateList = win.template_list)
+            windowProps = win.props, templateList = win.template_list,
+            layoutTemplateList = win.layout_template_list)
         register_qml_teardown!()
         open_startup_tab!(win)
         run_loop!(win)
@@ -620,7 +644,22 @@ function register_functions!(win::WindowState)
     QML.qmlfunction("toggleRank", id -> pane_call(view -> toggle_rank_pane!(win, view), win, id, nothing))
     QML.qmlfunction("toggleZoom", id -> pane_call(view -> toggle_zoom_pane!(win, view), win, id, nothing))
     QML.qmlfunction("resetSelection", id -> tab_call(tab_id -> reset_selection_tab!(win, tab_id), win, id, nothing))
+    QML.qmlfunction("resetLayout", id -> tab_call(tab_id -> reset_layout_tab!(win, tab_id), win, id, nothing))
     QML.qmlfunction("setMode", (id, mode) -> tab_call(tab_id -> set_mode_tab!(win, tab_id, String(mode)), win, id, nothing))
+    QML.qmlfunction("setRearranging", (id, on) ->
+        tab_call(tab_id -> set_rearranging_tab!(win, tab_id, Bool(on)), win, id, nothing))
+    QML.qmlfunction("resizeRank", (id, rank, rows, cols) -> tab_call(tab_id ->
+        resize_rank!(mpi_state(win, tab_id, "a rank pane"), Int(rank), Int(rows), Int(cols)), win, id, nothing))
+    QML.qmlfunction("moveRank", (id, rank, target) -> tab_call(tab_id ->
+        move_rank!(mpi_state(win, tab_id, "a rank pane"), Int(rank), Int(target)), win, id, nothing))
+    QML.qmlfunction("resizeGroup", (id, group_id, rows, cols) -> tab_call(tab_id ->
+        resize_group!(mpi_state(win, tab_id, "a group pane"), Int(group_id), Int(rows), Int(cols)), win, id, nothing))
+    QML.qmlfunction("moveGroup", (id, group_id, target) -> tab_call(tab_id ->
+        move_group!(mpi_state(win, tab_id, "a group pane"), Int(group_id), Int(target)), win, id, nothing))
+    QML.qmlfunction("moveRankTo", (id, rank, row, col) -> tab_call(tab_id ->
+        move_rank_to!(mpi_state(win, tab_id, "a rank pane"), Int(rank), Int(row), Int(col)), win, id, nothing))
+    QML.qmlfunction("moveGroupTo", (id, group_id, row, col) -> tab_call(tab_id ->
+        move_group_to!(mpi_state(win, tab_id, "a group pane"), Int(group_id), Int(row), Int(col)), win, id, nothing))
     QML.qmlfunction("setPrimaryRank", (id, text) ->
         tab_call(tab_id -> set_primary_tab!(win, tab_id, String(text)), win, id, "the tab has closed"))
     QML.qmlfunction("combinedKey", (id, key, text, modifiers) ->
@@ -634,11 +673,12 @@ function register_functions!(win::WindowState)
     QML.qmlfunction("openShortcuts", () -> guarded(() -> shortcut_dialog_open!(win), win, "unexpected error"))
     QML.qmlfunction("captureShortcut", (key, modifiers) ->
         guarded(() -> capture_key_result(key, modifiers), win, "error:unexpected error"))
-    QML.qmlfunction("applyShortcuts", (select, select_local, zoom, zoom_local, reset, reset_local) ->
-        guarded(() -> shortcut_dialog_apply!(win, Dict{Symbol, Tuple{String, Bool}}(
+    QML.qmlfunction("applyShortcuts", (select, select_local, zoom, zoom_local, reset, reset_local, reset_layout,
+            reset_layout_local) -> guarded(() -> shortcut_dialog_apply!(win, Dict{Symbol, Tuple{String, Bool}}(
             :select => (String(select), Bool(select_local)),
             :zoom => (String(zoom), Bool(zoom_local)),
-            :reset => (String(reset), Bool(reset_local)))), win, "unexpected error"))
+            :reset => (String(reset), Bool(reset_local)),
+            :reset_layout => (String(reset_layout), Bool(reset_layout_local)))), win, "unexpected error"))
     QML.qmlfunction("addRankGroup", (id, text) -> guarded(
         () -> add_rank_group!(win, Int(id), String(text)), win, "unexpected error"))
     QML.qmlfunction("groupKey", (id, group_id, key, text, modifiers) -> guarded(
@@ -662,6 +702,13 @@ function register_functions!(win::WindowState)
         () -> select_group_template!(win, Int(id), String(name)), win, "unexpected error"))
     QML.qmlfunction("deleteGroupTemplate", name -> guarded(
         () -> delete_group_template!(win, String(name)), win, "unexpected error"))
+    QML.qmlfunction("defaultLayoutTemplateName", () -> guarded(() -> default_layout_template_name(win), win, ""))
+    QML.qmlfunction("saveLayoutTemplate", (id, name, local_layer) -> guarded(
+        () -> save_layout_template!(win, Int(id), String(name), Bool(local_layer)), win, "unexpected error"))
+    QML.qmlfunction("selectLayoutTemplate", (id, name) -> guarded(
+        () -> select_layout_template!(win, Int(id), String(name)), win, "unexpected error"))
+    QML.qmlfunction("deleteLayoutTemplate", name -> guarded(
+        () -> delete_layout_template!(win, String(name)), win, "unexpected error"))
     QML.qmlfunction("openAppearance", () -> guarded(() -> appearance_dialog_open!(win), win, "unexpected error"))
     QML.qmlfunction("applyAppearance", (maximise, maximise_local, width, height, size_local) ->
         guarded(() -> appearance_dialog_apply!(win, Bool(maximise), Bool(maximise_local), String(width),
@@ -992,6 +1039,7 @@ function attach_job!(win::WindowState, mpi::MpiTab, job::MpiLauncher.Job)
                 rank = conn.rank))
         end
         mpi.props["panes"] = true
+        sync_layout_props!(mpi)
     else
         length(mpi.views) == length(job.ranks) || error("the restarted job has $(length(job.ranks)) ranks, " *
             "but the tab has $(length(mpi.views)) panes")
@@ -1315,6 +1363,30 @@ function reset_selection!(win::WindowState, mpi::MpiTab)
     return nothing
 end
 
+# Reset the placement of the panes that the mode of the MPI tab shows, to the placement before any rearranging (see
+# `reset_layout_tab!`). In the separate mode the rank panes return to the default grid in rank order, and in the groups
+# mode the group panes return to the default grid of the groups. The combined mode has no pane to place, so it does
+# nothing. Any pane that is zoomed stays zoomed.
+function reset_layout!(mpi::MpiTab)
+    if mpi.mode === :separate
+        mpi.layout = PaneLayout.default_layout(mpi.nranks, rank_columns(mpi.nranks))
+        mpi.grid_columns = rank_columns(mpi.nranks)
+        sync_layout_props!(mpi)
+    elseif mpi.mode === :groups
+        mpi.group_layout = nothing
+        sync_group_layout_props!(mpi)
+    end
+    return nothing
+end
+
+# Reset the placement of the MPI tab `id` (see `reset_layout!`). Throws if tab `id` is not an MPI tab.
+function reset_layout_tab!(win::WindowState, id::Int)
+    tab = win.tabs.tabs[TabSet.index_of(win.tabs, id)]
+    tab.kind === :mpi || error("tab $id is not an MPI tab, so it has no layout to reset")
+    reset_layout!(tab.state)
+    return nothing
+end
+
 # Reset the MPI tab `id` (see `reset_selection!`). Throws if tab `id` is not an MPI tab.
 function reset_selection_tab!(win::WindowState, id::Int)
     tab = win.tabs.tabs[TabSet.index_of(win.tabs, id)]
@@ -1441,6 +1513,10 @@ function add_rank_group!(win::WindowState, id::Int, text::AbstractString)
     mpi.group_count += 1
     group = RankGroup(mpi.group_count, "Ranks " * join(ranks, ", "), ranks, String(text))
     push!(mpi.groups, group)
+    if mpi.group_layout !== nothing
+        mpi.group_layout, mpi.group_columns = PaneLayout.push_cell(mpi.group_layout, mpi.group_columns)
+    end
+    sync_group_layout_props!(mpi)
     renumber_groups!(mpi)
     push!(mpi.group_list, group)
     set_mode!(win, mpi, :groups)
@@ -1610,6 +1686,10 @@ function remove_rank_group!(win::WindowState, id::Int, group_id::Int)
     i === nothing && return nothing
     group = mpi.groups[i]
     deleteat!(mpi.groups, i)
+    if mpi.group_layout !== nothing
+        isempty(mpi.groups) ? (mpi.group_layout = nothing) : deleteat!(mpi.group_layout, i)
+    end
+    sync_group_layout_props!(mpi)
     QML.remove_rows!(mpi.group_list, i, 1)
     group.view = nothing
     delete!(mpi.selected_groups, group.id)
@@ -1743,6 +1823,131 @@ function set_mode_tab!(win::WindowState, id::Int, mode::AbstractString)
     return nothing
 end
 
+# Tick or untick Rearrange panes for the MPI tab `id` from the Rearrange menu (see `set_rearranging!`). Throws if tab
+# `id` is not an MPI tab.
+function set_rearranging_tab!(win::WindowState, id::Int, on::Bool)
+    set_rearranging!(win, mpi_state(win, id, "a Rearrange setting"), on)
+    return nothing
+end
+
+# Set whether the panes of the MPI tab can be dragged to move or resize them. The Rearrange menu reads the setting
+# through `sync_mode_props!`, and the rank panes read it through their `rearranging` property.
+function set_rearranging!(win::WindowState, mpi::MpiTab, on::Bool)
+    mpi.rearranging = on
+    mpi.props["rearranging"] = on
+    sync_mode_props!(win)
+    return nothing
+end
+
+# Write the grid placement of each rank pane from the layout of the tab. QML places the pane with these properties,
+# which are zero-based as GridLayout expects.
+function sync_layout_props!(mpi::MpiTab)
+    for view in mpi.views
+        cell = mpi.layout[view.rank + 1]
+        view.props["gridRow"] = cell.row - 1
+        view.props["gridColumn"] = cell.col - 1
+        view.props["gridRowSpan"] = cell.rows
+        view.props["gridColumnSpan"] = cell.cols
+    end
+    mpi.props["columns"] = mpi.grid_columns
+    return nothing
+end
+
+# Write the blocks of the rank groups, in the order of `groups`, to their properties, which QML places the group panes
+# with. The properties are zero-based, as GridLayout expects, and `groupColumns` is the number of columns of the grid.
+function sync_group_layout_props!(mpi::MpiTab)
+    layout, columns = group_grid(mpi)
+    for (group, cell) in zip(mpi.groups, layout)
+        group.props["gridRow"] = cell.row - 1
+        group.props["gridColumn"] = cell.col - 1
+        group.props["gridRowSpan"] = cell.rows
+        group.props["gridColumnSpan"] = cell.cols
+    end
+    mpi.props["groupColumns"] = columns
+    return nothing
+end
+
+# The blocks of the rank groups, in the order of `groups`, and the columns of their grid. Until a group has been moved or
+# resized, these are the blocks of the grid that holds one block per group, of about square shape.
+function group_grid(mpi::MpiTab)
+    mpi.group_layout === nothing || return (mpi.group_layout, mpi.group_columns)
+    n = length(mpi.groups)
+    columns = n == 0 ? 1 : rank_columns(n)
+    return (PaneLayout.default_layout(n, columns), columns)
+end
+
+# Throw unless the panes of `mpi` may be moved now in `mode`, which is `:separate` for the rank panes and `:groups` for the
+# group panes: Rearrange panes is ticked, the tab is in that mode, and no pane of that kind is zoomed. The window only
+# calls these functions while the panes are shown this way, so a failure is a fault in the window's state.
+function check_rearrangeable(mpi::MpiTab, mode::Symbol)
+    what = mode === :separate ? "rank" : "group"
+    mpi.rearranging || error("the panes of this tab can be moved only while Rearrange panes is ticked")
+    mpi.mode === mode || error("the $what panes of this tab can be moved only in the $mode mode, not $(mpi.mode)")
+    zoomed = mode === :separate ? mpi.zoomed !== nothing : mpi.zoomed_group !== nothing
+    zoomed && error("the $what panes of this tab cannot be moved while one is zoomed")
+    return nothing
+end
+
+# Resize the pane of `rank` to `rows` by `cols` blocks, from its drag handle. The panes that the pane covers are pushed
+# along the grid, and the grid grows as needed (see `PaneLayout.resize_cell`). Throws if the tab cannot be rearranged in
+# the separate mode (see `check_rearrangeable`).
+function resize_rank!(mpi::MpiTab, rank::Integer, rows::Integer, cols::Integer)
+    check_rearrangeable(mpi, :separate)
+    mpi.layout, mpi.grid_columns = PaneLayout.resize_cell(mpi.layout, mpi.grid_columns, rank + 1, rows, cols)
+    sync_layout_props!(mpi)
+    return nothing
+end
+
+# Move the pane of `rank` onto the place of the pane of rank `target`, from dropping one pane on the other. The pane keeps
+# its size, and the panes in its way are pushed along the grid (see `PaneLayout.move_cell`). Throws as `resize_rank!`
+# does, and if `target` is not a rank of the tab.
+function move_rank!(mpi::MpiTab, rank::Integer, target::Integer)
+    place = mpi.layout[target + 1]
+    move_rank_to!(mpi, rank, place.row - 1, place.col - 1)
+    return nothing
+end
+
+# Move the pane of `rank` so that its top left block is the zero-based block (`row`, `col`), which may be empty. The panes
+# in its way are pushed as in `move_rank!`. Throws as `resize_rank!` does.
+function move_rank_to!(mpi::MpiTab, rank::Integer, row::Integer, col::Integer)
+    check_rearrangeable(mpi, :separate)
+    mpi.layout, mpi.grid_columns = PaneLayout.move_cell(mpi.layout, mpi.grid_columns, rank + 1, row + 1, col + 1)
+    sync_layout_props!(mpi)
+    return nothing
+end
+
+# Resize the rank group `group_id` to `rows` by `cols` blocks, from its drag handle, as `resize_rank!` does for a rank pane.
+# Throws if the tab cannot be rearranged in the groups mode (see `check_rearrangeable`), or if `group_id` is not a group of
+# the tab.
+function resize_group!(mpi::MpiTab, group_id::Integer, rows::Integer, cols::Integer)
+    check_rearrangeable(mpi, :groups)
+    i = group_number(mpi, group_id) + 1
+    layout, columns = group_grid(mpi)
+    mpi.group_layout, mpi.group_columns = PaneLayout.resize_cell(layout, columns, i, rows, cols)
+    sync_group_layout_props!(mpi)
+    return nothing
+end
+
+# Move the group `group_id` onto the place of the group `other`, from dropping one group pane on the other, as `move_rank!`
+# does for a rank pane. Throws as `resize_group!` does.
+function move_group!(mpi::MpiTab, group_id::Integer, other::Integer)
+    j = group_number(mpi, other) + 1
+    place = group_grid(mpi)[1][j]
+    move_group_to!(mpi, group_id, place.row - 1, place.col - 1)
+    return nothing
+end
+
+# Move the rank group `group_id` so that its top left block is the zero-based block (`row`, `col`), which may be empty, as
+# `move_rank_to!` does for a rank pane. Throws as `resize_group!` does.
+function move_group_to!(mpi::MpiTab, group_id::Integer, row::Integer, col::Integer)
+    check_rearrangeable(mpi, :groups)
+    i = group_number(mpi, group_id) + 1
+    layout, columns = group_grid(mpi)
+    mpi.group_layout, mpi.group_columns = PaneLayout.move_cell(layout, columns, i, row + 1, col + 1)
+    sync_group_layout_props!(mpi)
+    return nothing
+end
+
 # Set the primary rank of the MPI tab `id` from the Primary rank dialog, which passes its text. Returns "" when the
 # rank was set, else the message for the user, and the primary rank is unchanged. Throws if tab `id` is not an MPI tab.
 function set_primary_tab!(win::WindowState, id::Int, text::AbstractString)
@@ -1774,6 +1979,13 @@ end
 # The model of the group template names that the Mode menu repeats, with the role `templateName`.
 function template_list()
     model = QML.JuliaItemModel(Settings.GroupTemplateState[], false)
+    QML.addrole!(model, "templateName", t -> t.name)
+    return model
+end
+
+# The model of the layout template names that the Rearrange menu repeats, with the role `templateName`.
+function layout_template_list()
+    model = QML.JuliaItemModel(Settings.LayoutTemplateState[], false)
     QML.addrole!(model, "templateName", t -> t.name)
     return model
 end
@@ -1862,6 +2074,110 @@ function delete_group_template!(win::WindowState, name::AbstractString)
     return ""
 end
 
+# The layout template named `name` in the window, or `nothing` when there is none.
+function find_layout_template(win::WindowState, name::AbstractString)
+    i = findfirst(t -> t.name == name, win.layout_templates)
+    return i === nothing ? nothing : win.layout_templates[i]
+end
+
+# The name that the Save layout template dialog suggests: "layout" followed by the least number from 1 that no layout
+# template of the window has.
+function default_layout_template_name(win::WindowState)
+    n = 1
+    while find_layout_template(win, "layout$n") !== nothing
+        n += 1
+    end
+    return "layout$n"
+end
+
+# Read the layout templates from the settings files into `win`, and set the properties and the model that the Rearrange
+# menu reads. A settings file that cannot be read, or holds an invalid template, throws `Settings.SettingsError`.
+function reload_layout_templates!(win::WindowState)
+    templates = Settings.load_layout_templates(win.locations)
+    win.layout_templates = templates
+    n = length(win.layout_template_list)
+    n > 0 && QML.remove_rows!(win.layout_template_list, 1, n)
+    for template in templates
+        push!(win.layout_template_list, template)
+    end
+    sync_mode_props!(win)
+    return nothing
+end
+
+# The rectangles of the panes of `layout`, as the tuples that the settings files hold.
+layout_tuples(layout::AbstractVector{PaneLayout.Cell}) = [(c.row, c.col, c.rows, c.cols) for c in layout]
+
+# Save the placement of the panes of the MPI tab `id` as the layout template `name`, in the local project when
+# `local_layer` is true, else in the global settings file (see `Settings.save_layout_template`). The placement of the rank
+# groups is saved only when the tab has placed them, after a group was moved or resized. Returns "" when it was saved,
+# else the message for the user, and nothing is written.
+function save_layout_template!(win::WindowState, id::Int, name::AbstractString, local_layer::Bool)
+    mpi = mpi_state(win, id, "a layout template")
+    placed = mpi.group_layout !== nothing
+    try
+        Settings.save_layout_template(win.locations, name, mpi.grid_columns, layout_tuples(mpi.layout),
+            placed ? mpi.group_columns : nothing, placed ? layout_tuples(mpi.group_layout) : nothing; local_layer)
+    catch err
+        (err isa ArgumentError || err isa Settings.SettingsError) || rethrow()
+        return err.msg
+    end
+    reload_layout_templates!(win)
+    return ""
+end
+
+# Replace the placement of the panes of the MPI tab `id` with that of the layout template `name`. Returns "" when the
+# placement was replaced, else the message for the user, and the placement is unchanged. The template is refused when it
+# does not fit the tab: it must place as many rank panes as the tab has ranks, and when it places the rank groups, as many
+# groups as the tab has. A template without a placement of the rank groups returns them to the default grid.
+function select_layout_template!(win::WindowState, id::Int, name::AbstractString)
+    mpi = mpi_state(win, id, "a layout template")
+    template = find_layout_template(win, name)
+    template === nothing && return "there is no layout template named \"$name\""
+    nranks = length(template.cells)
+    nranks == mpi.nranks || return "layout template $(repr(name)) places $nranks panes, but this tab has $(mpi.nranks) ranks"
+    layout = [PaneLayout.Cell(c...) for c in template.cells]
+    try
+        PaneLayout.check_layout(layout, template.columns)
+    catch err
+        err isa ArgumentError || rethrow()
+        return "layout template $(repr(name)) is not a valid layout: $(err.msg)"
+    end
+    group_layout = nothing
+    if template.group_cells !== nothing
+        ngroups = length(template.group_cells)
+        ngroups == length(mpi.groups) ||
+            return "layout template $(repr(name)) places $ngroups rank groups, but this tab has $(length(mpi.groups))"
+        group_layout = [PaneLayout.Cell(c...) for c in template.group_cells]
+        try
+            PaneLayout.check_layout(group_layout, template.group_columns)
+        catch err
+            err isa ArgumentError || rethrow()
+            return "layout template $(repr(name)) is not a valid layout of the rank groups: $(err.msg)"
+        end
+    end
+    mpi.layout = layout
+    mpi.grid_columns = template.columns
+    sync_layout_props!(mpi)
+    mpi.group_layout = group_layout
+    if group_layout !== nothing
+        mpi.group_columns = template.group_columns
+    end
+    sync_group_layout_props!(mpi)
+    return ""
+end
+
+# Delete the layout template `name` from the settings files. Returns "" when it was deleted, else the message for the user.
+function delete_layout_template!(win::WindowState, name::AbstractString)
+    try
+        Settings.delete_layout_template(win.locations, name)
+    catch err
+        (err isa ArgumentError || err isa Settings.SettingsError) || rethrow()
+        return err.msg
+    end
+    reload_layout_templates!(win)
+    return ""
+end
+
 function mpi_state(win::WindowState, id::Int, what::AbstractString)
     tab = win.tabs.tabs[TabSet.index_of(win.tabs, id)]
     tab.kind === :mpi || error("tab $id is not an MPI tab, so it has no $what")
@@ -1877,7 +2193,8 @@ function sync_mode_props!(win::WindowState)
     mpi = tab !== nothing && tab.kind === :mpi ? tab.state : nothing
     values = (modeEnabled = mpi !== nothing, mode = mpi === nothing ? "separate" : String(mpi.mode),
         primaryRank = mpi === nothing ? 0 : mpi.primary, primaryCount = mpi === nothing ? 0 : mpi.nranks,
-        hasGroups = mpi !== nothing && !isempty(mpi.groups), hasGroupTemplates = !isempty(win.group_templates))
+        hasGroups = mpi !== nothing && !isempty(mpi.groups), hasGroupTemplates = !isempty(win.group_templates),
+        hasLayoutTemplates = !isempty(win.layout_templates), rearranging = mpi !== nothing && mpi.rearranging)
     for (key, value) in pairs(values)
         k = String(key)
         value == win.props[k] || (win.props[k] = value)
@@ -1935,6 +2252,8 @@ function sync_selection_props!(mpi::MpiTab)
         !isempty(mpi.selected) || mpi.zoomed !== nothing
     end
     can_reset == mpi.props["canReset"] || (mpi.props["canReset"] = can_reset)
+    can_reset_layout = mpi.mode !== :combined
+    can_reset_layout == mpi.props["canResetLayout"] || (mpi.props["canResetLayout"] = can_reset_layout)
     return nothing
 end
 
@@ -2018,15 +2337,15 @@ function shortcut_key_pane!(win::WindowState, view::TabView, key::Integer, modif
 end
 
 # Handle a key press in the MPI tab `mpi` (see `shortcut_key_pane!`). Returns whether the key was handled.
-# The Reset shortcut is handled here, not by `RankEntry`: it cancels the entry in progress, if any, and clears the
-# selection, whether or not anything is selected.
+# The Reset view and Reset layout shortcuts are handled here, not by `RankEntry`: each cancels the entry in progress, if any,
+# then resets the selection or the layout, whether or not anything is selected.
 function shortcut_key!(win::WindowState, mpi::MpiTab, key::Integer, modifiers::Integer)
     action = Settings.shortcut_action(key, modifiers, win.shortcuts)
-    if action === :reset
+    if action === :reset || action === :reset_layout
         mpi.entry = nothing
         mpi.entry_error = nothing
         sync_entry_props!(mpi)
-        reset_selection!(win, mpi)
+        action === :reset ? reset_selection!(win, mpi) : reset_layout!(mpi)
         return true
     end
     next, outcome = RankEntry.key_step(mpi.entry, key, modifiers, action)
@@ -2193,6 +2512,10 @@ function reload_shortcuts!(win::WindowState)
     return nothing
 end
 
+# The prefix of the properties that the Shortcuts dialog reads for action `a`, such as "shortcutResetLayout" for the
+# label "Reset layout".
+shortcut_property(a::Symbol) = "shortcut" * join(uppercasefirst.(split(Settings.LABELS[a])))
+
 # Set the properties that the Shortcuts dialog reads. For each action these are its effective shortcut, where it
 # comes from, its value without the local layer, and whether it has a local value. `localAvailable` says whether a
 # shortcut can be stored in the local project, `localReason` says why not, and `localRule` says which rule chose the
@@ -2200,7 +2523,7 @@ end
 function sync_shortcut_props!(win::WindowState)
     for a in Settings.ACTIONS
         st = win.shortcuts[a]
-        name = "shortcut" * Settings.LABELS[a]
+        name = shortcut_property(a)
         win.props[name] = st.value
         win.props[name * "Source"] = Settings.source_label(st.source)
         win.props[name * "Inherited"] = st.inherited

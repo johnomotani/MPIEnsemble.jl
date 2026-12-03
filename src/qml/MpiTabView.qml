@@ -18,7 +18,7 @@ import jlqml
 // one column, so that the zoomed pane fills it, and the other rank panes are hidden (`zoomHidden`). While the tab's
 // mode is combined (`mpiProps.combined`), every rank pane is hidden and a CombinedPane over `combinedModel` fills the
 // space of the grid; it takes the keyboard focus. In the groups mode (`mpiProps.groupMode`), the rank panes are hidden
-// and a GroupPane for each rank group in `groupModel` fills the grid instead.
+// and a GroupPane for each rank group in `groupModel` fills the grid instead; the first group pane takes the focus.
 //
 // The Select, Zoom and Reset shortcuts, and the pane-number entry that follows the first two, are handled by Julia
 // in the rank pane that has the focus (Pane.qml, `Julia.shortcutKey`; see Gui.jl). The entry's prompt is shown in the
@@ -46,6 +46,12 @@ Item {
             combinedPane.forceActiveFocus()
             return
         }
+        if (mpiTab.mpiProps.groupMode) {
+            var group = groupRepeater.itemAt(0)
+            if (group)
+                group.takeFocus()
+            return
+        }
         var cell = mpiRepeater.itemAt(mpiTab.focusIndex)
         if (cell)
             cell.forceActiveFocus()
@@ -56,6 +62,12 @@ Item {
     function focusShown() {
         if (mpiTab.mpiProps.combined) {
             combinedPane.forceActiveFocus()
+            return
+        }
+        if (mpiTab.mpiProps.groupMode) {
+            var group = groupRepeater.itemAt(0)
+            if (group)
+                group.takeFocus()
             return
         }
         for (var i = 0; i < mpiRepeater.count; i++) {
@@ -270,6 +282,7 @@ Item {
 
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                tabId: mpiTab.tabId
                 title: groupTitle
                 rowModel: groupRows
             }

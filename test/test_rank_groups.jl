@@ -26,7 +26,7 @@ rg_settled(mpi) = all(g.view !== nothing && CP.backlog(g.view) == 0 && g.view.di
             @test mpi.mode === :groups
             @test mpi.props["groupMode"] == true
             @test [g.ranks for g in mpi.groups] == [[0, 2], [3], [2, 3]]
-            @test [g.title for g in mpi.groups] == ["Group 1: ranks 0, 2", "Group 2: ranks 3", "Group 3: ranks 2, 3"]
+            @test [g.title for g in mpi.groups] == ["Ranks 0, 2", "Ranks 3", "Ranks 2, 3"]
             @test length(mpi.group_list) == 3
             # The rank panes are hidden while the groups are shown.
             @test all(MT_GUI.zoom_hides(mpi, v) for v in mpi.views)
@@ -72,6 +72,104 @@ end
             @test isempty(mpi.groups)
             @test mpi.mode === :separate
             @test length(mpi.group_list) == 0
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+    @test mt_fake_processes_gone()
+end
+
+@testset "rank groups in a window: keys and pastes go to the ranks of the group, and a line ends a barrier" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, 4; launch_options = MT_OPTIONS)
+        try
+            mpi = cpw_start!(win)
+            MT_GUI.add_rank_group!(win, only(t.id for t in win.tabs.tabs if t.kind === :mpi), "0,2")
+            MT_GUI.add_rank_group!(win, only(t.id for t in win.tabs.tabs if t.kind === :mpi), "3")
+            tab_id = only(t.id for t in win.tabs.tabs if t.kind === :mpi)
+            pair, single = mpi.groups
+            mt_run_until(() -> all(length(v.session.log) >= 0 for v in mpi.views) && rg_settled(mpi), win)
+
+            # A key goes to both ranks of the pair, and not to the other ranks.
+            @test MT_GUI.group_key!(win, tab_id, pair.id, 0, "pair-key", 0) === true
+            mt_run_until(() -> occursin("pair-key", mt_text(mpi.views[1])) && occursin("pair-key", mt_text(mpi.views[3])),
+                win)
+            @test !occursin("pair-key", mt_text(mpi.views[2]))
+            @test !occursin("pair-key", mt_text(mpi.views[4]))
+
+            # Input that ends a line is a barrier of the group that received it, and of no other group.
+            before_single = length(single.barriers)
+            @test MT_GUI.group_key!(win, tab_id, pair.id, 0x01000004, "\r", 0) === true
+            @test length(pair.barriers) == 1
+            @test length(single.barriers) == before_single
+
+            @test MT_GUI.group_paste!(win, tab_id, single.id, "pasted-text") === true
+            mt_run_until(() -> occursin("pasted-text", mt_text(mpi.views[4])), win)
+            @test !occursin("pasted-text", mt_text(mpi.views[1]))
+            @test win.failure === nothing
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+    @test mt_fake_processes_gone()
+end
+
+@testset "rank groups in a window: removing a group removes its pane, and the last one leaves the groups mode" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, 4; launch_options = MT_OPTIONS)
+        try
+            mpi = cpw_start!(win)
+            tab_id = only(t.id for t in win.tabs.tabs if t.kind === :mpi)
+            MT_GUI.add_rank_group!(win, tab_id, "0,2")
+            MT_GUI.add_rank_group!(win, tab_id, "3")
+            first, second = mpi.groups
+
+            MT_GUI.remove_rank_group!(win, tab_id, first.id)
+            @test [g.id for g in mpi.groups] == [second.id]
+            @test length(mpi.group_list) == 1
+            @test mpi.mode === :groups
+            @test MT_GUI.group_key!(win, tab_id, first.id, 0, "gone", 0) === false
+            # Removing a group twice changes nothing.
+            MT_GUI.remove_rank_group!(win, tab_id, first.id)
+            @test [g.id for g in mpi.groups] == [second.id]
+
+            MT_GUI.remove_rank_group!(win, tab_id, second.id)
+            @test isempty(mpi.groups)
+            @test length(mpi.group_list) == 0
+            @test mpi.mode === :separate
+            @test mpi.props["groupMode"] == false
+            @test !any(MT_GUI.zoom_hides(mpi, v) for v in mpi.views)
+            # A group added afterwards gets a new id.
+            @test MT_GUI.add_rank_group!(win, tab_id, "1") == ""
+            @test only(mpi.groups).id == 3
+        finally
+            MT_GUI.shutdown!(win)
+        end
+    end
+    @test mt_fake_processes_gone()
+end
+
+@testset "rank groups in a window: a restart rebuilds the groups from the new logs" begin
+    mt_with() do
+        win = MT_GUI.WindowState("", nothing, 4; launch_options = MT_OPTIONS)
+        try
+            mpi = cpw_start!(win)
+            tab = only(t for t in win.tabs.tabs if t.kind === :mpi)
+            MT_GUI.add_rank_group!(win, tab.id, "0,2")
+            mt_run_until(() -> rg_settled(mpi), win)
+            group = only(mpi.groups)
+            @test MT_GUI.kill_mpi!(win, tab.id) === nothing
+            mt_run_until(() -> mpi.status === :killed, win)
+            @test MT_GUI.restart_mpi!(win, tab.id) === nothing
+            mt_run_until(() -> mpi.status === :running, win)
+            mt_size!(win)
+            mt_run_until(() -> all(occursin("resize 25 100", mt_text(v)) for v in mpi.views), win)
+
+            cpw_send!(mpi, 2, "after-restart-group\r\n")
+            mt_run_until(() -> rg_settled(mpi) && any(contains("after-restart-group"), rg_rows(group)), win)
+            @test group.view.logs[1] === mpi.views[1].session.log
+            @test group.view.logs[2] === mpi.views[3].session.log
+            @test win.failure === nothing
         finally
             MT_GUI.shutdown!(win)
         end

@@ -77,13 +77,17 @@ mutable struct TabView
 end
 
 # A rank group of an MPI tab: the combined output of some of its ranks, shown in a group pane in the groups mode (see
-# `set_mode!`). `ranks` are in increasing order, and the first of them is the primary rank of the group. `rows` is the
-# model of the group pane's rows. `view` is the combined view that fills them, which exists while the tab has panes.
+# `set_mode!`). `id` identifies the group for the window's calls, and is not reused in the tab. `ranks` are in increasing
+# order, and the first of them is the primary rank of the group. `rows` is the model of the group pane's rows. `view` is
+# the combined view that fills them, which exists while the tab has panes. `barriers` are the times of the input that
+# ends a line, as in `MpiTab`.
 mutable struct RankGroup
+    const id::Int
     const title::String
     const ranks::Vector{Int}
     const rows::Any
     view::Union{Nothing, CombinedPanes.CombinedView}
+    const barriers::Vector{UInt64}
 end
 
 """
@@ -141,9 +145,11 @@ mutable struct MpiTab
     # Times at which input that ends a line was sent in the combined mode (see `CombinedPanes.barrier!`), kept for
     # every combined view of the tab.
     const barriers::Vector{UInt64}
-    # The rank groups of the tab, in the order they were added, and the model of them that QML repeats.
+    # The rank groups of the tab, in the order they were added, and the model of them that QML repeats. `group_count`
+    # is the number of groups ever added, which gives the next group's id.
     const groups::Vector{RankGroup}
     const group_list::Any
+    group_count::Int
 end
 
 # A model of the rows of a combined view or a group pane, with the role that QML reads.
@@ -172,10 +178,11 @@ function MpiTab(nranks::Int, command::Vector{String} = String[])
     props["combinedTitle"] = ""
     props["groupMode"] = false
     group_list = QML.JuliaItemModel(RankGroup[], false)
+    QML.addrole!(group_list, "groupId", g -> g.id)
     QML.addrole!(group_list, "groupTitle", g -> g.title)
     QML.addrole!(group_list, "groupRows", g -> QML.QVariant(g.rows))
     return MpiTab(nranks, command, TabView[], pane_model(), props, :starting, nothing, nothing, nothing, nothing,
-        Set{Int}(), nothing, nothing, nothing, :separate, 0, row_model(), nothing, UInt64[], RankGroup[], group_list)
+        Set{Int}(), nothing, nothing, nothing, :separate, 0, row_model(), nothing, UInt64[], RankGroup[], group_list, 0)
 end
 
 # The command of an MPI tab as the tab shows it. The default command is named as such.
@@ -552,6 +559,12 @@ function register_functions!(win::WindowState)
             :reset => (String(reset), Bool(reset_local)))), win, "unexpected error"))
     QML.qmlfunction("addRankGroup", (id, text) -> guarded(
         () -> add_rank_group!(win, Int(id), String(text)), win, "unexpected error"))
+    QML.qmlfunction("groupKey", (id, group_id, key, text, modifiers) -> guarded(
+        () -> group_key!(win, Int(id), Int(group_id), key, String(text), modifiers), win, false))
+    QML.qmlfunction("groupPaste", (id, group_id, text) -> guarded(
+        () -> group_paste!(win, Int(id), Int(group_id), String(text)), win, false))
+    QML.qmlfunction("removeRankGroup", (id, group_id) -> guarded(
+        () -> remove_rank_group!(win, Int(id), Int(group_id)), win, nothing))
     QML.qmlfunction("rankSpecPreview", (id, text) -> guarded(
         () -> rank_spec_preview(win, Int(id), String(text)), win, "error:unexpected error"))
     QML.qmlfunction("openAppearance", () -> guarded(() -> appearance_dialog_open!(win), win, "unexpected error"))
@@ -1301,8 +1314,8 @@ function add_rank_group!(win::WindowState, id::Int, text::AbstractString)
         err isa ArgumentError || rethrow()
         return err.msg
     end
-    title = "Group $(length(mpi.groups) + 1): ranks " * join(ranks, ", ")
-    group = RankGroup(title, ranks, row_model(), nothing)
+    mpi.group_count += 1
+    group = RankGroup(mpi.group_count, "Ranks " * join(ranks, ", "), ranks, row_model(), nothing, UInt64[])
     push!(mpi.groups, group)
     push!(mpi.group_list, group)
     set_mode!(win, mpi, :groups)
@@ -1325,10 +1338,74 @@ function update_groups!(mpi::MpiTab)
         group.view === nothing || continue
         rows = QML.get_julia_data(group.rows).values[]
         group.view = CombinedPanes.CombinedView(group.ranks, [m.session.log for m in members], group.ranks[1],
-            members[1].session.pane; rows,
+            members[1].session.pane; rows, barriers = group.barriers,
             remove_rows = (rows, from, count) -> QML.remove_rows!(group.rows, from, count),
             push_row = (rows, row) -> push!(group.rows, row))
     end
+    return nothing
+end
+
+# The rank group of `mpi` with id `group_id`, or `nothing` when there is none, as after its removal.
+function find_group(mpi::MpiTab, group_id::Integer)
+    i = findfirst(g -> g.id == group_id, mpi.groups)
+    return i === nothing ? nothing : mpi.groups[i]
+end
+
+# The panes of the ranks of `group`, in increasing rank order.
+group_views(mpi::MpiTab, group::RankGroup) = [rank_view(mpi, r) for r in group.ranks]
+
+# Record that input that ends a line was sent to `group`, as `add_barrier!` does for the combined view of the tab.
+function add_group_barrier!(mpi::MpiTab, group::RankGroup)
+    group.view === nothing && return nothing
+    yield()
+    for view in group_views(mpi, group)
+        feed_rank!(view, typemax(Int))
+    end
+    push!(group.barriers, CombinedPanes.barrier!(group.view))
+    return nothing
+end
+
+# Called from QML for each key press in the group pane `group_id` of the MPI tab `id`. The key goes to every rank of the
+# group, and the primary rank's result is returned, as for the combined pane (see `combined_key!`). A group that has been
+# removed takes no key.
+function group_key!(win::WindowState, id::Int, group_id::Int, key, text, modifiers)
+    mpi = mpi_state(win, id, "a rank group")
+    group = find_group(mpi, group_id)
+    group === nothing && return false
+    sent = false
+    for view in group_views(mpi, group)
+        ok = key_pressed!(view, key, text, modifiers)
+        view.rank == group.ranks[1] && (sent = ok)
+    end
+    sent && ends_line(key, text) && add_group_barrier!(mpi, group)
+    return sent
+end
+
+# Called from QML for each paste in the group pane `group_id` of the MPI tab `id` (see `group_key!`).
+function group_paste!(win::WindowState, id::Int, group_id::Int, text)
+    mpi = mpi_state(win, id, "a rank group")
+    group = find_group(mpi, group_id)
+    group === nothing && return false
+    sent = false
+    for view in group_views(mpi, group)
+        ok = paste_text!(view, text)
+        view.rank == group.ranks[1] && (sent = ok)
+    end
+    sent && ends_line(0, text) && add_group_barrier!(mpi, group)
+    return sent
+end
+
+# Remove the rank group `group_id` of the MPI tab `id`, with its group pane. When no group is left, the tab leaves the
+# groups mode and shows its rank panes. A group that has already been removed is left as it is.
+function remove_rank_group!(win::WindowState, id::Int, group_id::Int)
+    mpi = mpi_state(win, id, "a rank group")
+    i = findfirst(g -> g.id == group_id, mpi.groups)
+    i === nothing && return nothing
+    group = mpi.groups[i]
+    deleteat!(mpi.groups, i)
+    QML.remove_rows!(mpi.group_list, i, 1)
+    group.view = nothing
+    isempty(mpi.groups) && set_mode!(win, mpi, :separate)
     return nothing
 end
 

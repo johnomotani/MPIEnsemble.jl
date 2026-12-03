@@ -171,12 +171,12 @@ end
 @testset "appearance dialog: OK stores the global size, and an invalid size is refused with nothing stored" begin
     locations, root = sd_locations()
     win = SD_GUI.WindowState("", nothing, nothing; locations)
-    @test SD_GUI.appearance_dialog_apply!(win, false, false, "100", "30", false) == ""
+    @test SD_GUI.appearance_dialog_apply!(win, false, false, "100", "30", false, "separate", false) == ""
     @test win.props["maximiseWindow"] == false
     @test win.props["windowWidth"] == 100
     @test win.props["windowHeight"] == 30
     @test win.props["sizeSource"] == "global file"
-    @test SD_GUI.appearance_dialog_apply!(win, false, false, "0", "30", false) ==
+    @test SD_GUI.appearance_dialog_apply!(win, false, false, "0", "30", false, "separate", false) ==
           "Default window width must be a whole number of characters, at least 1; got \"0\""
     @test win.props["windowWidth"] == 100
     @test SD_GUI.appearance_dialog_open!(win) == ""
@@ -186,7 +186,7 @@ end
 @testset "appearance dialog: a ticked box stores this project's size, which the window then shows" begin
     locations, root = sd_locations()
     win = SD_GUI.WindowState("", nothing, nothing; locations)
-    @test SD_GUI.appearance_dialog_apply!(win, true, false, "90", "20", true) == ""
+    @test SD_GUI.appearance_dialog_apply!(win, true, false, "90", "20", true, "separate", false) == ""
     @test win.props["sizeLocal"] == true
     @test win.props["sizeSource"] == "this project"
     @test win.props["windowWidth"] == 90

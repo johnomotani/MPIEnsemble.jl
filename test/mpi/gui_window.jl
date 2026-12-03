@@ -20,7 +20,8 @@ G.register_functions!(win)
 G.WINDOW_OPEN[] = true
 try
     G.QML.loadqml(G.QML_MAIN; tabModel = win.tab_rows, replModel = win.repl_panes, mpiTabs = win.mpi_tabs,
-        windowProps = win.props, templateList = win.template_list, layoutTemplateList = win.layout_template_list)
+        windowProps = win.props, templateList = win.template_list, layoutTemplateList = win.layout_template_list,
+        defaultTabList = win.default_tab_list)
     G.register_qml_teardown!()
     G.open_startup_tab!(win)
     tab = only(t for t in win.tabs.tabs if t.kind === :mpi)

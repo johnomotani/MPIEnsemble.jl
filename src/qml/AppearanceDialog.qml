@@ -3,8 +3,9 @@ import QtQuick.Controls as Controls
 import jlqml
 
 // Modal dialog that shows and edits the window's appearance, from the Settings menu in Main.qml. It has a checkbox,
-// 'Maximise window by default', and the 'Default window size' setting: a width and a height in characters, which are
-// greyed out while the checkbox is ticked. Each setting has a 'Store for this project only' box and a note of where its
+// 'Maximise window by default', the 'Default window size' setting: a width and a height in characters, which are
+// greyed out while the checkbox is ticked, and 'Mode of new MPI tabs': separate panes, or a group or layout template.
+// Each setting has a 'Store for this project only' box and a note of where its
 // current value comes from. Opening the dialog calls Julia.openAppearance, which reads the settings files again, and OK
 // calls Julia.applyAppearance with the checkboxes and the size fields. Julia returns an error text, which the dialog
 // shows while it stays open, or "" when the settings were stored and the dialog closes. Cancel, or Escape, changes
@@ -31,6 +32,8 @@ Controls.Dialog {
         widthField.text = String(windowProps.windowWidth)
         heightField.text = String(windowProps.windowHeight)
         sizeLocalBox.checked = windowProps.sizeLocal
+        defaultTabBox.currentIndex = defaultTabBox.indexOfValue(windowProps.defaultTab)
+        defaultTabLocalBox.checked = windowProps.defaultTabLocal
         maximiseBox.forceActiveFocus()
     }
 
@@ -43,7 +46,7 @@ Controls.Dialog {
 
     function confirm() {
         const error = Julia.applyAppearance(maximiseBox.checked, maximiseLocalBox.checked, widthField.text,
-            heightField.text, sizeLocalBox.checked)
+            heightField.text, sizeLocalBox.checked, defaultTabBox.currentValue, defaultTabLocalBox.checked)
         if (error === "")
             dialog.accept()
         else
@@ -250,6 +253,68 @@ Controls.Dialog {
 
             SourceNote {
                 source: windowProps.sizeSource
+            }
+        }
+
+        // The third setting: the mode that a new MPI tab starts in, which is separate panes or a group or layout template.
+        Column {
+            width: parent.width
+            spacing: 6
+
+            Text {
+                text: "Mode of new MPI tabs"
+                color: "#c0caf5"
+                font.pixelSize: 13
+            }
+
+            Controls.ComboBox {
+                id: defaultTabBox
+                width: parent.width
+                height: 30
+                model: defaultTabList
+                textRole: "label"
+                valueRole: "value"
+                font.pixelSize: 13
+
+                contentItem: Text {
+                    leftPadding: 8
+                    text: defaultTabBox.displayText
+                    color: "#c0caf5"
+                    font.pixelSize: 13
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    color: "#16161e"
+                    radius: 3
+                    border.width: 1
+                    border.color: "#292e42"
+                }
+                delegate: Controls.ItemDelegate {
+                    required property var model
+                    required property int index
+                    width: defaultTabBox.width
+                    highlighted: defaultTabBox.highlightedIndex === index
+                    contentItem: Text {
+                        text: model.label
+                        color: "#c0caf5"
+                        font.pixelSize: 13
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        color: parent.highlighted ? "#3d59a1" : "#1f2335"
+                    }
+                }
+            }
+
+            DarkCheckBox {
+                id: defaultTabLocalBox
+                leftPadding: 24
+                enabled: windowProps.localAvailable
+                text: "Store for this project only"
+            }
+
+            SourceNote {
+                source: windowProps.defaultTabSource
             }
         }
 

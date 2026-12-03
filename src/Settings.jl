@@ -21,7 +21,7 @@ import ..KeyMap: KEY_ESCAPE, KEY_F1, KEY_TAB, KEY_BACKTAB, KEY_BACKSPACE, KEY_RE
 export capture_shortcut, shortcut_action, Locations, LocalProject, ShortcutState, SettingsError, default_global_file,
     select_local_project, project_flag, parse_shortcut, load_shortcuts, apply_shortcuts, local_unavailable_reason,
     local_preferences_file, source_label, default_shortcuts, SettingState, AppearanceState, WindowSize,
-    default_appearance, load_appearance, apply_appearance, GroupTemplateState, load_group_templates,
+    default_appearance, load_appearance, apply_appearance, parse_default_tab, GroupTemplateState, load_group_templates,
     save_group_template, delete_group_template, LayoutTemplateState, load_layout_templates, save_layout_template,
     delete_layout_template
 
@@ -43,14 +43,20 @@ const LOCAL_KEY_PREFIX = "shortcut_"
 # always stored together at each layer.
 const APPEARANCE_GLOBAL_TABLE = "appearance"
 const APPEARANCE_LOCAL_PREFIX = "appearance_"
-const APPEARANCE_GLOBAL_KEYS = (maximise = "maximise_window", width = "window_width", height = "window_height")
+const APPEARANCE_GLOBAL_KEYS = (maximise = "maximise_window", width = "window_width", height = "window_height",
+    default_tab = "default_tab")
 const APPEARANCE_LOCAL_KEYS = (maximise = APPEARANCE_LOCAL_PREFIX * "maximise_window",
-    width = APPEARANCE_LOCAL_PREFIX * "window_width", height = APPEARANCE_LOCAL_PREFIX * "window_height")
+    width = APPEARANCE_LOCAL_PREFIX * "window_width", height = APPEARANCE_LOCAL_PREFIX * "window_height",
+    default_tab = APPEARANCE_LOCAL_PREFIX * "default_tab")
 
 # The built-in defaults. The size is in characters of the terminal font of the panes: 123 by 33 is about 960 by 600
 # pixels with that font (see `Main.qml`).
 const APPEARANCE_DEFAULT_MAXIMISE = true
 const APPEARANCE_DEFAULT_SIZE = (width = 123, height = 33)
+
+# The mode that a new MPI tab starts in, as a string: "separate" (the built-in default), "combined", "group:NAME" for the
+# group template NAME, or "layout:NAME" for the layout template NAME. See `parse_default_tab`.
+const APPEARANCE_DEFAULT_TAB = "separate"
 
 # The group templates. The global file holds them in the table `group_templates`, and the local file in the key
 # `group_templates` of the package's table. Each template is a key with its rank group specifications as an array of
@@ -217,11 +223,31 @@ end
     AppearanceState
 
 The appearance settings. `maximise` says whether the window starts maximised. `size` is the size of the window when
-it is not maximised, which is also the size it has at start-up when it is not maximised.
+it is not maximised, which is also the size it has at start-up when it is not maximised. `default_tab` is the mode that a
+new MPI tab starts in, as stored (see `parse_default_tab`).
 """
 struct AppearanceState
     maximise::SettingState{Bool}
     size::SettingState{WindowSize}
+    default_tab::SettingState{String}
+end
+
+"""
+    parse_default_tab(value) -> (kind, name)
+
+Split a stored default tab mode into its `kind`, which is `:separate`, `:combined`, `:group` or `:layout`, and the `name`
+of its template, which is "" for `:separate` and `:combined`. Throws `ArgumentError` for any other text.
+"""
+function parse_default_tab(value::AbstractString)
+    value == APPEARANCE_DEFAULT_TAB && return (:separate, "")
+    value == "combined" && return (:combined, "")
+    for (prefix, kind) in (("group:", :group), ("layout:", :layout))
+        if startswith(value, prefix) && length(value) > length(prefix)
+            return (kind, String(value[(length(prefix) + 1):end]))
+        end
+    end
+    throw(ArgumentError("unknown default tab mode $(repr(value)): it must be \"separate\", \"combined\", " *
+        "\"group:NAME\" or \"layout:NAME\""))
 end
 
 """
@@ -231,7 +257,8 @@ The appearance settings with the built-in defaults, as when no settings file exi
 """
 function default_appearance()
     return AppearanceState(SettingState(APPEARANCE_DEFAULT_MAXIMISE, :default, nothing, APPEARANCE_DEFAULT_MAXIMISE),
-        SettingState(APPEARANCE_DEFAULT_SIZE, :default, nothing, APPEARANCE_DEFAULT_SIZE))
+        SettingState(APPEARANCE_DEFAULT_SIZE, :default, nothing, APPEARANCE_DEFAULT_SIZE),
+        SettingState(APPEARANCE_DEFAULT_TAB, :default, nothing, APPEARANCE_DEFAULT_TAB))
 end
 
 """
@@ -505,13 +532,14 @@ function load_shortcuts(locations::Locations)
 end
 
 # Set the keys of `updates` (a dictionary from key name to value) in the table `table_name` of the global file, and
-# keep everything else in it. A file that is not valid TOML is an error, and is not replaced.
+# keep everything else in it. A key whose value is `nothing` is removed. A file that is not valid TOML is an error, and
+# is not replaced.
 function write_global(path::AbstractString, table_name::AbstractString, updates)
     data = isfile(path) ? read_toml(path) : Dict{String, Any}()
     table = get!(() -> Dict{String, Any}(), data, table_name)
     table isa AbstractDict || throw(SettingsError("$path: \"$table_name\" must be a table"))
     for (key, value) in updates
-        table[key] = value
+        value === nothing ? delete!(table, key) : (table[key] = value)
     end
     write_toml_atomic(path, data)
     return nothing
@@ -600,9 +628,23 @@ function checked_size_part(value, location::AbstractString)
     return Int(value)
 end
 
+# The default tab mode of a settings file, which must be a text that `parse_default_tab` accepts. `location` names the
+# file and the key in the error.
+function checked_default_tab(value, location::AbstractString)
+    value isa AbstractString || throw(SettingsError("$location must be a text: \"separate\", \"group:NAME\" or " *
+        "\"layout:NAME\""))
+    try
+        parse_default_tab(value)
+    catch err
+        err isa ArgumentError || rethrow()
+        throw(SettingsError("$location: $(err.msg)"))
+    end
+    return String(value)
+end
+
 # The appearance settings in a table, whose stored keys are `keys` (see `APPEARANCE_GLOBAL_KEYS`). `location` gives
-# the file and the table key in an error message for a stored key. The result has the entries `:maximise` and `:size`
-# for those that the table sets. The window size needs its width and its height together.
+# the file and the table key in an error message for a stored key. The result has the entries `:maximise`, `:size` and
+# `:default_tab` for those that the table sets. The window size needs its width and its height together.
 function read_appearance_table(table::AbstractDict, keys::NamedTuple, location)
     found = Dict{Symbol, Any}()
     if haskey(table, keys.maximise)
@@ -620,6 +662,9 @@ function read_appearance_table(table::AbstractDict, keys::NamedTuple, location)
     if has_width
         found[:size] = (width = checked_size_part(table[keys.width], location(keys.width)),
             height = checked_size_part(table[keys.height], location(keys.height)))
+    end
+    if haskey(table, keys.default_tab)
+        found[:default_tab] = checked_default_tab(table[keys.default_tab], location(keys.default_tab))
     end
     return found
 end
@@ -681,7 +726,8 @@ function load_appearance(locations::Locations)
     global_values = read_appearance_global(locations.global_file)
     local_values = read_appearance_local(locations.project)
     return AppearanceState(appearance_state(global_values, local_values, :maximise, APPEARANCE_DEFAULT_MAXIMISE),
-        appearance_state(global_values, local_values, :size, APPEARANCE_DEFAULT_SIZE))
+        appearance_state(global_values, local_values, :size, APPEARANCE_DEFAULT_SIZE),
+        appearance_state(global_values, local_values, :default_tab, APPEARANCE_DEFAULT_TAB))
 end
 
 # Add to the updates the changes that make a setting's value `value`, given its layers. The value goes to the local
@@ -709,12 +755,18 @@ the local project, and an unticked box stores it in the global file and removes 
 change are written. Nothing is written when a value is invalid or a local value is wanted without a local project (see
 `local_unavailable_reason`); then an `ArgumentError` with a message for the dialog is thrown. Returns the state that
 `load_appearance` gives afterwards.
+
+`default_tab` is the mode that a new MPI tab starts in (see `parse_default_tab`), and `default_tab_local` its 'Store for
+this project only' box. It must name a template that exists. A template that is saved only in the local project can
+only be named by a local setting, and then an `ArgumentError` is thrown when the box is not ticked.
 """
 function apply_appearance(locations::Locations; maximise::Bool, maximise_local::Bool, width::AbstractString,
-        height::AbstractString, size_local::Bool)
+        height::AbstractString, size_local::Bool, default_tab::AbstractString, default_tab_local::Bool)
     new_size = (width = parse_size_text(width, "Default window width"),
         height = parse_size_text(height, "Default window height"))
-    if maximise_local || size_local
+    kind, template_name = parse_default_tab(default_tab)
+    kind in (:separate, :combined) || check_default_tab_template(locations, kind, template_name, default_tab_local)
+    if maximise_local || size_local || default_tab_local
         reason = local_unavailable_reason(locations.project)
         reason === nothing || throw(ArgumentError("the setting cannot be stored for this project: $reason"))
     end
@@ -731,10 +783,50 @@ function apply_appearance(locations::Locations; maximise::Bool, maximise_local::
     setting_updates!(global_updates, local_updates, APPEARANCE_GLOBAL_KEYS.height, APPEARANCE_LOCAL_KEYS.height,
         new_size.height, local_size === nothing ? nothing : local_size.height, current.size.inherited.height,
         size_local)
+    setting_updates!(global_updates, local_updates, APPEARANCE_GLOBAL_KEYS.default_tab,
+        APPEARANCE_LOCAL_KEYS.default_tab, default_tab, current.default_tab.local_value,
+        current.default_tab.inherited, default_tab_local)
 
     isempty(global_updates) || write_global(locations.global_file, APPEARANCE_GLOBAL_TABLE, global_updates)
     isempty(local_updates) || write_local(locations.project, local_updates)
     return load_appearance(locations)
+end
+
+# Throw an `ArgumentError` for a default tab mode that names a template which cannot be used: a template that does not
+# exist, or one that is saved only in the local project while the setting would be stored in the global file.
+function check_default_tab_template(locations::Locations, kind::Symbol, name::AbstractString, local_here::Bool)
+    if kind === :group
+        exists = any(t -> t.name == name, load_group_templates(locations))
+        global_saved = haskey(read_group_templates_global(locations.global_file), name)
+        label = "group template"
+    else
+        exists = any(t -> t.name == name, load_layout_templates(locations))
+        global_saved = haskey(read_layout_templates_global(locations.global_file), name)
+        label = "layout template"
+    end
+    exists || throw(ArgumentError("there is no $label named \"$name\""))
+    !global_saved && !local_here && throw(ArgumentError("the $label \"$name\" is saved only for this project, " *
+        "so the default tab mode can only be stored for this project"))
+    return nothing
+end
+
+# Remove the default tab mode from the layers that name the template `name` of `kind`, once no template of that name is
+# left in either layer. Called after the template is deleted, so that the setting does not name a missing template.
+function clear_default_tab!(locations::Locations, kind::Symbol, name::AbstractString)
+    templates = kind === :group ? load_group_templates(locations) : load_layout_templates(locations)
+    any(t -> t.name == name, templates) && return nothing
+    target = string(kind === :group ? "group:" : "layout:", name)
+    global_values = read_appearance_global(locations.global_file)
+    get(global_values, :default_tab, nothing) == target &&
+        write_global(locations.global_file, APPEARANCE_GLOBAL_TABLE,
+            Dict{String, Any}(APPEARANCE_GLOBAL_KEYS.default_tab => nothing))
+    project = locations.project
+    if project.file !== nothing
+        local_values = read_appearance_local(project)
+        get(local_values, :default_tab, nothing) == target &&
+            write_local(project, Dict{String, Any}(APPEARANCE_LOCAL_KEYS.default_tab => nothing))
+    end
+    return nothing
 end
 
 """
@@ -876,6 +968,7 @@ function delete_group_template(locations::Locations, name::AbstractString)
         delete!(local_values, name)
         write_group_templates_local(locations.project, local_values)
     end
+    clear_default_tab!(locations, :group, name)
     return load_group_templates(locations)
 end
 
@@ -884,9 +977,10 @@ end
 
 A layout template stored in a settings file. `name` is its name. `columns` is the number of columns of the rank grid and
 `cells` holds the rectangle of each rank pane as `(row, col, rows, cols)`, in rank order. `group_columns` and
-`group_cells` hold the same for the rank groups, and are `nothing` when the template does not place them. `source` is
-`:local` when the local project stores it, else `:global`. The rectangles are checked for shape here, and for overlaps
-where they are applied (see `PaneLayout.check_layout`).
+`group_cells` hold the same for the rank groups, and are `nothing` when the template does not place them. `group_specs`
+holds the rank specification of each rank group, in the order of `group_cells`, so that the groups can be made before they
+are placed; it is `nothing` when the template does not place the groups. `source` is `:local` when the local project stores it, else `:global`. The
+rectangles are checked for shape here, and for overlaps where they are applied (see `PaneLayout.check_layout`).
 """
 struct LayoutTemplateState
     name::String
@@ -894,6 +988,7 @@ struct LayoutTemplateState
     cells::Vector{NTuple{4, Int}}
     group_columns::Union{Nothing, Int}
     group_cells::Union{Nothing, Vector{NTuple{4, Int}}}
+    group_specs::Union{Nothing, Vector{String}}
     source::Symbol
 end
 
@@ -930,11 +1025,18 @@ function checked_layout_templates(table, location::AbstractString, source::Symbo
         has_group = haskey(value, "group_columns") || haskey(value, "group_cells")
         group_columns = nothing
         group_cells = nothing
+        group_specs = nothing
         if has_group
             group_columns = checked_positive_integer(get(value, "group_columns", nothing), "group_columns", where_)
             group_cells = checked_layout_cells(get(value, "group_cells", nothing), "group_cells", where_)
+            specs = get(value, "group_specs", nothing)
+            specs isa AbstractVector && all(s -> s isa AbstractString, specs) && length(specs) == length(group_cells) ||
+                throw(SettingsError("$where_: group_specs must be an array of rank specifications, one for each " *
+                    "cell of group_cells"))
+            group_specs = String.(specs)
         end
-        templates[name] = LayoutTemplateState(String(name), columns, cells, group_columns, group_cells, source)
+        templates[name] = LayoutTemplateState(String(name), columns, cells, group_columns, group_cells, group_specs,
+            source)
     end
     return templates
 end
@@ -945,6 +1047,7 @@ function layout_template_value(template::LayoutTemplateState)
     if template.group_cells !== nothing
         value["group_columns"] = template.group_columns
         value["group_cells"] = [collect(c) for c in template.group_cells]
+        template.group_specs === nothing || (value["group_specs"] = template.group_specs)
     end
     return value
 end
@@ -1017,18 +1120,23 @@ are empty, or a local template is wanted but there is no local project (see `loc
 written in those cases. Returns the templates afterwards, as `load_layout_templates` does.
 """
 function save_layout_template(locations::Locations, name::AbstractString, columns::Integer, cells, group_columns,
-        group_cells; local_layer::Bool)
+        group_cells; group_specs = nothing, local_layer::Bool)
     name = String(strip(name))
     isempty(name) && throw(ArgumentError("enter a name for the layout template"))
     isempty(cells) && throw(ArgumentError("the layout template has no panes"))
     (group_columns === nothing) == (group_cells === nothing) ||
         throw(ArgumentError("the group columns and group cells of a layout template must be given together"))
+    group_cells === nothing || group_specs !== nothing ||
+        throw(ArgumentError("the rank groups of a layout template must be given with their rank specifications"))
+    group_specs === nothing || length(group_specs) == length(group_cells) ||
+        throw(ArgumentError("the rank specifications of a layout template must match its rank groups"))
     any(t -> t.name == name, load_layout_templates(locations)) &&
         throw(ArgumentError("a layout template named \"$name\" already exists"))
     source = local_layer ? :local : :global
     template = LayoutTemplateState(name, Int(columns), NTuple{4, Int}[Tuple(Int.(c)) for c in cells],
         group_columns === nothing ? nothing : Int(group_columns),
-        group_cells === nothing ? nothing : NTuple{4, Int}[Tuple(Int.(c)) for c in group_cells], source)
+        group_cells === nothing ? nothing : NTuple{4, Int}[Tuple(Int.(c)) for c in group_cells],
+        group_specs === nothing ? nothing : String.(group_specs), source)
     if local_layer
         reason = local_unavailable_reason(locations.project)
         reason === nothing || throw(ArgumentError("the template cannot be stored for this project: $reason"))
@@ -1064,6 +1172,7 @@ function delete_layout_template(locations::Locations, name::AbstractString)
         delete!(local_values, name)
         write_layout_templates_local(locations.project, local_values)
     end
+    clear_default_tab!(locations, :layout, name)
     return load_layout_templates(locations)
 end
 

@@ -21,7 +21,8 @@ import ..KeyMap: KEY_ESCAPE, KEY_F1, KEY_TAB, KEY_BACKTAB, KEY_BACKSPACE, KEY_RE
 export capture_shortcut, shortcut_action, Locations, LocalProject, ShortcutState, SettingsError, default_global_file,
     select_local_project, project_flag, parse_shortcut, load_shortcuts, apply_shortcuts, local_unavailable_reason,
     local_preferences_file, source_label, default_shortcuts, SettingState, AppearanceState, WindowSize,
-    default_appearance, load_appearance, apply_appearance, parse_default_tab, GroupTemplateState, load_group_templates,
+    default_appearance, load_appearance, apply_appearance, parse_default_tab, parse_font_size_text, font_scale,
+    FONT_SIZE_NOMINAL, GroupTemplateState, load_group_templates,
     save_group_template, delete_group_template, LayoutTemplateState, load_layout_templates, save_layout_template,
     delete_layout_template
 
@@ -55,10 +56,10 @@ const LOCAL_KEY_PREFIX = "shortcut_"
 const APPEARANCE_GLOBAL_TABLE = "appearance"
 const APPEARANCE_LOCAL_PREFIX = "appearance_"
 const APPEARANCE_GLOBAL_KEYS = (maximise = "maximise_window", width = "window_width", height = "window_height",
-    default_tab = "default_tab")
+    default_tab = "default_tab", font_size = "font_size")
 const APPEARANCE_LOCAL_KEYS = (maximise = APPEARANCE_LOCAL_PREFIX * "maximise_window",
     width = APPEARANCE_LOCAL_PREFIX * "window_width", height = APPEARANCE_LOCAL_PREFIX * "window_height",
-    default_tab = APPEARANCE_LOCAL_PREFIX * "default_tab")
+    default_tab = APPEARANCE_LOCAL_PREFIX * "default_tab", font_size = APPEARANCE_LOCAL_PREFIX * "font_size")
 
 # The built-in defaults. The size is in characters of the terminal font of the panes: 123 by 33 is about 960 by 600
 # pixels with that font (see `Main.qml`).
@@ -68,6 +69,13 @@ const APPEARANCE_DEFAULT_SIZE = (width = 123, height = 33)
 # The mode that a new MPI tab starts in, as a string: "separate" (the built-in default), "combined", "group:NAME" for the
 # group template NAME, or "layout:NAME" for the layout template NAME. See `parse_default_tab`.
 const APPEARANCE_DEFAULT_TAB = "separate"
+
+# The font size is the pixel size of the monospace font of the panes, which is the base of every font size in the
+# window. The QML files write their sizes for `FONT_SIZE_NOMINAL` and scale them by `font_scale`. The stored font size
+# is a whole number in `FONT_SIZE_RANGE`.
+const FONT_SIZE_NOMINAL = 13
+const FONT_SIZE_RANGE = 8:32
+const APPEARANCE_DEFAULT_FONT_SIZE = FONT_SIZE_NOMINAL
 
 # The group templates. The global file holds them in the table `group_templates`, and the local file in the key
 # `group_templates` of the package's table. Each template is a key with its rank group specifications as an array of
@@ -235,13 +243,22 @@ end
 
 The appearance settings. `maximise` says whether the window starts maximised. `size` is the size of the window when
 it is not maximised, which is also the size it has at start-up when it is not maximised. `default_tab` is the mode that a
-new MPI tab starts in, as stored (see `parse_default_tab`).
+new MPI tab starts in, as stored (see `parse_default_tab`). `font_size` is the base font size that a new window starts
+with, in pixels (see `FONT_SIZE_RANGE`).
 """
 struct AppearanceState
     maximise::SettingState{Bool}
     size::SettingState{WindowSize}
     default_tab::SettingState{String}
+    font_size::SettingState{Int}
 end
+
+"""
+    font_scale(font_size) -> Float64
+
+The factor by which the QML font sizes are scaled for a base font size of `font_size` pixels.
+"""
+font_scale(font_size::Integer) = font_size / FONT_SIZE_NOMINAL
 
 """
     parse_default_tab(value) -> (kind, name)
@@ -269,7 +286,8 @@ The appearance settings with the built-in defaults, as when no settings file exi
 function default_appearance()
     return AppearanceState(SettingState(APPEARANCE_DEFAULT_MAXIMISE, :default, nothing, APPEARANCE_DEFAULT_MAXIMISE),
         SettingState(APPEARANCE_DEFAULT_SIZE, :default, nothing, APPEARANCE_DEFAULT_SIZE),
-        SettingState(APPEARANCE_DEFAULT_TAB, :default, nothing, APPEARANCE_DEFAULT_TAB))
+        SettingState(APPEARANCE_DEFAULT_TAB, :default, nothing, APPEARANCE_DEFAULT_TAB),
+        SettingState(APPEARANCE_DEFAULT_FONT_SIZE, :default, nothing, APPEARANCE_DEFAULT_FONT_SIZE))
 end
 
 """
@@ -639,6 +657,28 @@ function checked_size_part(value, location::AbstractString)
     return Int(value)
 end
 
+"""
+    parse_font_size_text(text, label) -> Int
+
+Read a font size from the text of a dialog field, which must be a whole number in `FONT_SIZE_RANGE`. `label` names the
+field in the error. Throws `ArgumentError` for any other text.
+"""
+function parse_font_size_text(text::AbstractString, label::AbstractString)
+    s = strip(text)
+    n = tryparse(Int, s)
+    (n === nothing || n ∉ FONT_SIZE_RANGE) && throw(ArgumentError("$label must be a whole number of pixels from " *
+        "$(first(FONT_SIZE_RANGE)) to $(last(FONT_SIZE_RANGE)); got \"$s\""))
+    return n
+end
+
+# The font size part of an appearance setting read from a file. `location` names the file and the key in the error.
+function checked_font_size(value, location::AbstractString)
+    (value isa Integer && !(value isa Bool) && value in FONT_SIZE_RANGE) ||
+        throw(SettingsError("$location must be a whole number of pixels from $(first(FONT_SIZE_RANGE)) to " *
+            "$(last(FONT_SIZE_RANGE)); got $(repr(value))"))
+    return Int(value)
+end
+
 # The default tab mode of a settings file, which must be a text that `parse_default_tab` accepts. `location` names the
 # file and the key in the error.
 function checked_default_tab(value, location::AbstractString)
@@ -654,8 +694,8 @@ function checked_default_tab(value, location::AbstractString)
 end
 
 # The appearance settings in a table, whose stored keys are `keys` (see `APPEARANCE_GLOBAL_KEYS`). `location` gives
-# the file and the table key in an error message for a stored key. The result has the entries `:maximise`, `:size` and
-# `:default_tab` for those that the table sets. The window size needs its width and its height together.
+# the file and the table key in an error message for a stored key. The result has the entries `:maximise`, `:size`,
+# `:default_tab` and `:font_size` for those that the table sets. The window size needs its width and its height together.
 function read_appearance_table(table::AbstractDict, keys::NamedTuple, location)
     found = Dict{Symbol, Any}()
     if haskey(table, keys.maximise)
@@ -676,6 +716,9 @@ function read_appearance_table(table::AbstractDict, keys::NamedTuple, location)
     end
     if haskey(table, keys.default_tab)
         found[:default_tab] = checked_default_tab(table[keys.default_tab], location(keys.default_tab))
+    end
+    if haskey(table, keys.font_size)
+        found[:font_size] = checked_font_size(table[keys.font_size], location(keys.font_size))
     end
     return found
 end
@@ -738,7 +781,8 @@ function load_appearance(locations::Locations)
     local_values = read_appearance_local(locations.project)
     return AppearanceState(appearance_state(global_values, local_values, :maximise, APPEARANCE_DEFAULT_MAXIMISE),
         appearance_state(global_values, local_values, :size, APPEARANCE_DEFAULT_SIZE),
-        appearance_state(global_values, local_values, :default_tab, APPEARANCE_DEFAULT_TAB))
+        appearance_state(global_values, local_values, :default_tab, APPEARANCE_DEFAULT_TAB),
+        appearance_state(global_values, local_values, :font_size, APPEARANCE_DEFAULT_FONT_SIZE))
 end
 
 # Add to the updates the changes that make a setting's value `value`, given its layers. The value goes to the local
@@ -757,7 +801,8 @@ function setting_updates!(global_updates, local_updates, global_key::AbstractStr
 end
 
 """
-    apply_appearance(locations; maximise, maximise_local, width, height, size_local) -> AppearanceState
+    apply_appearance(locations; maximise, maximise_local, width, height, size_local, default_tab, default_tab_local,
+        font_size = nothing, font_size_local = false) -> AppearanceState
 
 Store the appearance settings that the Appearance dialog has checked. `maximise` is the checkbox for maximising, and
 `maximise_local` its 'Store for this project only' box. `width` and `height` are the texts of the two size fields,
@@ -770,14 +815,20 @@ change are written. Nothing is written when a value is invalid or a local value 
 `default_tab` is the mode that a new MPI tab starts in (see `parse_default_tab`), and `default_tab_local` its 'Store for
 this project only' box. It must name a template that exists. A template that is saved only in the local project can
 only be named by a local setting, and then an `ArgumentError` is thrown when the box is not ticked.
+
+`font_size` is the default base font size of a new window, as the text of its dialog field (see `parse_font_size_text`),
+and `font_size_local` its 'Store for this project only' box. With `font_size = nothing` the default font size is not
+changed.
 """
 function apply_appearance(locations::Locations; maximise::Bool, maximise_local::Bool, width::AbstractString,
-        height::AbstractString, size_local::Bool, default_tab::AbstractString, default_tab_local::Bool)
+        height::AbstractString, size_local::Bool, default_tab::AbstractString, default_tab_local::Bool,
+        font_size::Union{Nothing, AbstractString} = nothing, font_size_local::Bool = false)
     new_size = (width = parse_size_text(width, "Default window width"),
         height = parse_size_text(height, "Default window height"))
     kind, template_name = parse_default_tab(default_tab)
     kind in (:separate, :combined) || check_default_tab_template(locations, kind, template_name, default_tab_local)
-    if maximise_local || size_local || default_tab_local
+    new_font_size = font_size === nothing ? nothing : parse_font_size_text(font_size, "Default font size")
+    if maximise_local || size_local || default_tab_local || font_size_local
         reason = local_unavailable_reason(locations.project)
         reason === nothing || throw(ArgumentError("the setting cannot be stored for this project: $reason"))
     end
@@ -797,6 +848,11 @@ function apply_appearance(locations::Locations; maximise::Bool, maximise_local::
     setting_updates!(global_updates, local_updates, APPEARANCE_GLOBAL_KEYS.default_tab,
         APPEARANCE_LOCAL_KEYS.default_tab, default_tab, current.default_tab.local_value,
         current.default_tab.inherited, default_tab_local)
+    if new_font_size !== nothing
+        setting_updates!(global_updates, local_updates, APPEARANCE_GLOBAL_KEYS.font_size,
+            APPEARANCE_LOCAL_KEYS.font_size, new_font_size, current.font_size.local_value,
+            current.font_size.inherited, font_size_local)
+    end
 
     isempty(global_updates) || write_global(locations.global_file, APPEARANCE_GLOBAL_TABLE, global_updates)
     isempty(local_updates) || write_local(locations.project, local_updates)

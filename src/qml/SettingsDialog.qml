@@ -21,9 +21,9 @@ Controls.Dialog {
 
     parent: Controls.Overlay.overlay
     anchors.centerIn: parent
-    width: 700
-    height: 560
-    padding: 16
+    width: Math.round(700 * windowProps.fontScale)
+    height: Math.round(560 * windowProps.fontScale)
+    padding: Math.round(16 * windowProps.fontScale)
     modal: true
     focus: true
     closePolicy: Controls.Popup.CloseOnEscape
@@ -71,18 +71,18 @@ Controls.Dialog {
     background: Rectangle {
         color: "#1f2335"
         border.color: "#292e42"
-        radius: 4
+        radius: Math.round(4 * windowProps.fontScale)
     }
 
     header: Text {
         text: dialog.title
         color: "#c0caf5"
-        font.pixelSize: 14
+        font.pixelSize: Math.round(14 * windowProps.fontScale)
         font.bold: true
-        leftPadding: 16
-        rightPadding: 16
-        topPadding: 12
-        bottomPadding: 4
+        leftPadding: Math.round(16 * windowProps.fontScale)
+        rightPadding: Math.round(16 * windowProps.fontScale)
+        topPadding: Math.round(12 * windowProps.fontScale)
+        bottomPadding: Math.round(4 * windowProps.fontScale)
     }
 
     // A button in the dark palette. `accent` marks the confirming button.
@@ -90,18 +90,17 @@ Controls.Dialog {
         id: button
         property bool accent: false
 
-        implicitWidth: 84
-        implicitHeight: 30
-
+        implicitWidth: Math.round(84 * windowProps.fontScale)
+        implicitHeight: Math.round(30 * windowProps.fontScale)
         contentItem: Text {
             text: button.text
             color: button.enabled ? "#c0caf5" : "#565f89"
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
         }
         background: Rectangle {
-            radius: 3
+            radius: Math.round(3 * windowProps.fontScale)
             color: !button.enabled ? "#1f2335" : button.accent ? "#3d59a1" : "#292e42"
             border.color: "#292e42"
             opacity: button.down ? 0.8 : 1
@@ -120,8 +119,7 @@ Controls.Dialog {
         required property string source
         required property string inheritedValue
 
-        spacing: 6
-
+        spacing: Math.round(6 * windowProps.fontScale)
         // Sets the field and the box from the values that Julia gives for the action.
         function load(value, isLocal) {
             field.text = value
@@ -160,30 +158,29 @@ Controls.Dialog {
         }
 
         Row {
-            spacing: 8
-
+            spacing: Math.round(8 * windowProps.fontScale)
             Text {
-                width: 150
-                height: 30
+                width: Math.round(150 * windowProps.fontScale)
+                height: Math.round(30 * windowProps.fontScale)
                 text: row.label
                 color: "#c0caf5"
                 verticalAlignment: Text.AlignVCenter
-                font.pixelSize: 13
+                font.pixelSize: Math.round(13 * windowProps.fontScale)
             }
 
             Controls.TextField {
                 id: field
-                width: 160
-                height: 30
+                width: Math.round(160 * windowProps.fontScale)
+                height: Math.round(30 * windowProps.fontScale)
                 readOnly: true
                 color: "#c0caf5"
-                font.pixelSize: 14
+                font.pixelSize: Math.round(14 * windowProps.fontScale)
                 Keys.onPressed: function (event) {
                     row.handleKey(event)
                 }
                 background: Rectangle {
                     color: "#16161e"
-                    radius: 3
+                    radius: Math.round(3 * windowProps.fontScale)
                     border.width: field.activeFocus ? 2 : 1
                     border.color: field.activeFocus ? "#7aa2f7" : "#292e42"
                 }
@@ -199,16 +196,16 @@ Controls.Dialog {
 
             Controls.CheckBox {
                 id: localBox
-                height: 30
+                height: Math.round(30 * windowProps.fontScale)
                 enabled: windowProps.localAvailable
                 text: "Store for this project only"
 
                 indicator: Rectangle {
                     x: localBox.leftPadding
                     y: (localBox.height - height) / 2
-                    implicitWidth: 16
-                    implicitHeight: 16
-                    radius: 3
+                    implicitWidth: Math.round(16 * windowProps.fontScale)
+                    implicitHeight: Math.round(16 * windowProps.fontScale)
+                    radius: Math.round(3 * windowProps.fontScale)
                     color: "#16161e"
                     border.color: localBox.checked ? "#7aa2f7" : "#565f89"
 
@@ -216,16 +213,16 @@ Controls.Dialog {
                         anchors.centerIn: parent
                         text: "✓"
                         color: "#7aa2f7"
-                        font.pixelSize: 12
+                        font.pixelSize: Math.round(12 * windowProps.fontScale)
                         visible: localBox.checked
                     }
                 }
                 contentItem: Text {
-                    leftPadding: localBox.indicator.width + 8
+                    leftPadding: localBox.indicator.width + Math.round(8 * windowProps.fontScale)
                     text: localBox.text
                     color: localBox.enabled ? "#c0caf5" : "#565f89"
                     verticalAlignment: Text.AlignVCenter
-                    font.pixelSize: 13
+                    font.pixelSize: Math.round(13 * windowProps.fontScale)
                 }
             }
         }
@@ -233,7 +230,7 @@ Controls.Dialog {
         Text {
             text: "Current value: " + row.source
             color: "#a9b1d6"
-            font.pixelSize: 12
+            font.pixelSize: Math.round(12 * windowProps.fontScale)
         }
     }
 
@@ -246,26 +243,25 @@ Controls.Dialog {
         // The bar is placed on the right edge, beside the viewport, and is as tall as the viewport.
         Controls.ScrollBar.vertical: Controls.ScrollBar {
             x: scroll.width - width
-            y: 0
+            y: Math.round(0 * windowProps.fontScale)
             height: scroll.availableHeight
             contentItem: Rectangle {
-                implicitWidth: 8
-                radius: 4
+                implicitWidth: Math.round(8 * windowProps.fontScale)
+                radius: Math.round(4 * windowProps.fontScale)
                 color: "#565f89"
             }
         }
 
         Column {
-            width: scroll.availableWidth - 16
-            spacing: 14
-
+            width: scroll.availableWidth - Math.round(16 * windowProps.fontScale)
+            spacing: Math.round(14 * windowProps.fontScale)
             // The forms that a shortcut can be written in (see parse_shortcut in Settings.jl).
             Text {
                 width: parent.width
                 text: "Click a field and press the shortcut, for example F2, Ctrl+A or Ctrl+Meta+B."
                 wrapMode: Text.WordWrap
                 color: "#a9b1d6"
-                font.pixelSize: 12
+                font.pixelSize: Math.round(12 * windowProps.fontScale)
             }
 
             ShortcutRow {
@@ -392,7 +388,7 @@ Controls.Dialog {
                     " (" + windowProps.localRule + ")" :
                     "Store for this project only is not available: " + windowProps.localReason
                 color: "#a9b1d6"
-                font.pixelSize: 12
+                font.pixelSize: Math.round(12 * windowProps.fontScale)
                 // A file name has no spaces, so it is broken anywhere; a reason is broken between words.
                 wrapMode: windowProps.localAvailable ? Text.WrapAnywhere : Text.WordWrap
             }
@@ -402,21 +398,19 @@ Controls.Dialog {
                 visible: dialog.errorText !== ""
                 text: dialog.errorText
                 color: "#f7768e"
-                font.pixelSize: 13
+                font.pixelSize: Math.round(13 * windowProps.fontScale)
                 wrapMode: Text.WordWrap
             }
         }
     }
 
     footer: Item {
-        implicitHeight: 50
-
+        implicitHeight: Math.round(50 * windowProps.fontScale)
         Row {
             anchors.right: parent.right
-            anchors.rightMargin: 16
+            anchors.rightMargin: Math.round(16 * windowProps.fontScale)
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 8
-
+            spacing: Math.round(8 * windowProps.fontScale)
             DialogButton {
                 text: "Cancel"
                 onClicked: dialog.reject()

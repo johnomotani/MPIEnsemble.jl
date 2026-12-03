@@ -4,12 +4,14 @@ import jlqml
 
 // Modal dialog that shows and edits the window's appearance, from the Settings menu in Main.qml. It has a checkbox,
 // 'Maximise window by default', the 'Default window size' setting: a width and a height in characters, which are
-// greyed out while the checkbox is ticked, and 'Mode of new MPI tabs': separate panes, or a group or layout template.
-// Each setting has a 'Store for this project only' box and a note of where its
-// current value comes from. Opening the dialog calls Julia.openAppearance, which reads the settings files again, and OK
-// calls Julia.applyAppearance with the checkboxes and the size fields. Julia returns an error text, which the dialog
-// shows while it stays open, or "" when the settings were stored and the dialog closes. Cancel, or Escape, changes
-// nothing. The settings take effect the next time a window is opened.
+// greyed out while the checkbox is ticked, 'Mode of new MPI tabs': separate panes, or a group or layout template, and
+// the font size: the font size of this window, which takes effect at OK, and the default font size of new windows.
+// Each of these has a Reset button, which sets its fields to the built-in defaults.
+// Each stored setting has a 'Store for this project only' box and a note of where its current value comes from.
+// Opening the dialog calls Julia.openAppearance, which reads the settings files again, and OK calls
+// Julia.applyAppearance with the checkboxes and the fields. Julia returns an error text, which the dialog shows while it
+// stays open, or "" when the settings were stored and the dialog closes. Cancel, or Escape, changes nothing. The stored
+// settings take effect the next time a window is opened.
 Controls.Dialog {
     id: dialog
 
@@ -18,8 +20,8 @@ Controls.Dialog {
 
     parent: Controls.Overlay.overlay
     anchors.centerIn: parent
-    width: 460
-    padding: 16
+    width: Math.round(460 * windowProps.fontScale)
+    padding: Math.round(16 * windowProps.fontScale)
     modal: true
     focus: true
     closePolicy: Controls.Popup.CloseOnEscape
@@ -34,6 +36,9 @@ Controls.Dialog {
         sizeLocalBox.checked = windowProps.sizeLocal
         defaultTabBox.currentIndex = defaultTabBox.indexOfValue(windowProps.defaultTab)
         defaultTabLocalBox.checked = windowProps.defaultTabLocal
+        windowFontSizeField.text = String(windowProps.fontSize)
+        defaultFontSizeField.text = String(windowProps.defaultFontSize)
+        defaultFontSizeLocalBox.checked = windowProps.defaultFontSizeLocal
         maximiseBox.forceActiveFocus()
     }
 
@@ -46,7 +51,8 @@ Controls.Dialog {
 
     function confirm() {
         const error = Julia.applyAppearance(maximiseBox.checked, maximiseLocalBox.checked, widthField.text,
-            heightField.text, sizeLocalBox.checked, defaultTabBox.currentValue, defaultTabLocalBox.checked)
+            heightField.text, sizeLocalBox.checked, defaultTabBox.currentValue, defaultTabLocalBox.checked,
+            defaultFontSizeField.text, defaultFontSizeLocalBox.checked, windowFontSizeField.text)
         if (error === "")
             dialog.accept()
         else
@@ -56,18 +62,18 @@ Controls.Dialog {
     background: Rectangle {
         color: "#1f2335"
         border.color: "#292e42"
-        radius: 4
+        radius: Math.round(4 * windowProps.fontScale)
     }
 
     header: Text {
         text: dialog.title
         color: "#c0caf5"
-        font.pixelSize: 14
+        font.pixelSize: Math.round(14 * windowProps.fontScale)
         font.bold: true
-        leftPadding: 16
-        rightPadding: 16
-        topPadding: 12
-        bottomPadding: 4
+        leftPadding: Math.round(16 * windowProps.fontScale)
+        rightPadding: Math.round(16 * windowProps.fontScale)
+        topPadding: Math.round(12 * windowProps.fontScale)
+        bottomPadding: Math.round(4 * windowProps.fontScale)
     }
 
     // A button in the dark palette. `accent` marks the confirming button.
@@ -75,18 +81,17 @@ Controls.Dialog {
         id: button
         property bool accent: false
 
-        implicitWidth: 84
-        implicitHeight: 30
-
+        implicitWidth: Math.round(84 * windowProps.fontScale)
+        implicitHeight: Math.round(30 * windowProps.fontScale)
         contentItem: Text {
             text: button.text
             color: button.enabled ? "#c0caf5" : "#565f89"
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
         }
         background: Rectangle {
-            radius: 3
+            radius: Math.round(3 * windowProps.fontScale)
             color: !button.enabled ? "#1f2335" : button.accent ? "#3d59a1" : "#292e42"
             border.color: "#292e42"
             opacity: button.down ? 0.8 : 1
@@ -100,9 +105,9 @@ Controls.Dialog {
         indicator: Rectangle {
             x: check.leftPadding
             y: (check.height - height) / 2
-            implicitWidth: 16
-            implicitHeight: 16
-            radius: 3
+            implicitWidth: Math.round(16 * windowProps.fontScale)
+            implicitHeight: Math.round(16 * windowProps.fontScale)
+            radius: Math.round(3 * windowProps.fontScale)
             color: "#16161e"
             border.color: check.checked ? "#7aa2f7" : "#565f89"
 
@@ -110,16 +115,42 @@ Controls.Dialog {
                 anchors.centerIn: parent
                 text: "✓"
                 color: "#7aa2f7"
-                font.pixelSize: 12
+                font.pixelSize: Math.round(12 * windowProps.fontScale)
                 visible: check.checked
             }
         }
         contentItem: Text {
-            leftPadding: check.indicator.width + 8
+            leftPadding: check.indicator.width + Math.round(8 * windowProps.fontScale)
             text: check.text
             color: check.enabled ? "#c0caf5" : "#565f89"
             verticalAlignment: Text.AlignVCenter
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
+        }
+    }
+
+    // The title of a setting, with a Reset button at its right. Reset sets the fields of the setting to their built-in
+    // defaults; the values are stored only when OK is clicked.
+    component SettingHeading: Item {
+        required property string title
+        signal reset()
+
+        width: parent ? parent.width : 0
+        height: Math.round(30 * windowProps.fontScale)
+        Text {
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            text: title
+            color: "#c0caf5"
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
+        }
+
+        DialogButton {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            text: "Reset"
+            implicitWidth: Math.round(72 * windowProps.fontScale)
+            implicitHeight: Math.round(26 * windowProps.fontScale)
+            onClicked: reset()
         }
     }
 
@@ -128,18 +159,16 @@ Controls.Dialog {
         required property string source
         text: "Current value: " + source
         color: "#a9b1d6"
-        font.pixelSize: 12
+        font.pixelSize: Math.round(12 * windowProps.fontScale)
     }
 
     contentItem: Column {
         width: dialog.availableWidth
-        spacing: 14
-
+        spacing: Math.round(14 * windowProps.fontScale)
         // The first setting: whether the window starts maximised.
         Column {
             width: parent.width
-            spacing: 6
-
+            spacing: Math.round(6 * windowProps.fontScale)
             DarkCheckBox {
                 id: maximiseBox
                 text: "Maximise window by default"
@@ -147,7 +176,7 @@ Controls.Dialog {
 
             DarkCheckBox {
                 id: maximiseLocalBox
-                leftPadding: 24
+                leftPadding: Math.round(24 * windowProps.fontScale)
                 enabled: windowProps.localAvailable
                 text: "Store for this project only"
             }
@@ -162,91 +191,91 @@ Controls.Dialog {
         Column {
             id: sizeGroup
             width: parent.width
-            spacing: 6
+            spacing: Math.round(6 * windowProps.fontScale)
             enabled: !maximiseBox.checked
             opacity: enabled ? 1 : 0.5
 
-            Text {
-                text: "Default window size"
-                color: "#c0caf5"
-                font.pixelSize: 13
+            SettingHeading {
+                title: "Default window size"
+                onReset: {
+                    widthField.text = String(windowProps.builtinWidth)
+                    heightField.text = String(windowProps.builtinHeight)
+                }
             }
 
             Row {
-                spacing: 8
-
+                spacing: Math.round(8 * windowProps.fontScale)
                 Text {
-                    width: 52
-                    height: 30
+                    width: Math.round(52 * windowProps.fontScale)
+                    height: Math.round(30 * windowProps.fontScale)
                     text: "Width"
                     color: "#c0caf5"
                     verticalAlignment: Text.AlignVCenter
-                    font.pixelSize: 13
+                    font.pixelSize: Math.round(13 * windowProps.fontScale)
                 }
 
                 Controls.TextField {
                     id: widthField
-                    width: 72
-                    height: 30
+                    width: Math.round(72 * windowProps.fontScale)
+                    height: Math.round(30 * windowProps.fontScale)
                     color: "#c0caf5"
-                    font.pixelSize: 14
+                    font.pixelSize: Math.round(14 * windowProps.fontScale)
                     validator: IntValidator { bottom: 1 }
                     background: Rectangle {
                         color: "#16161e"
-                        radius: 3
+                        radius: Math.round(3 * windowProps.fontScale)
                         border.width: widthField.activeFocus ? 2 : 1
                         border.color: widthField.activeFocus ? "#7aa2f7" : "#292e42"
                     }
                 }
 
                 Text {
-                    height: 30
+                    height: Math.round(30 * windowProps.fontScale)
                     text: "characters"
                     color: "#a9b1d6"
                     verticalAlignment: Text.AlignVCenter
-                    font.pixelSize: 13
+                    font.pixelSize: Math.round(13 * windowProps.fontScale)
                 }
             }
 
             Row {
-                spacing: 8
-
+                spacing: Math.round(8 * windowProps.fontScale)
                 Text {
-                    width: 52
-                    height: 30
+                    width: Math.round(52 * windowProps.fontScale)
+                    height: Math.round(30 * windowProps.fontScale)
                     text: "Height"
                     color: "#c0caf5"
                     verticalAlignment: Text.AlignVCenter
-                    font.pixelSize: 13
+                    font.pixelSize: Math.round(13 * windowProps.fontScale)
                 }
 
                 Controls.TextField {
                     id: heightField
-                    width: 72
-                    height: 30
+                    width: Math.round(72 * windowProps.fontScale)
+                    height: Math.round(30 * windowProps.fontScale)
                     color: "#c0caf5"
-                    font.pixelSize: 14
+                    font.pixelSize: Math.round(14 * windowProps.fontScale)
                     validator: IntValidator { bottom: 1 }
                     background: Rectangle {
                         color: "#16161e"
-                        radius: 3
+                        radius: Math.round(3 * windowProps.fontScale)
                         border.width: heightField.activeFocus ? 2 : 1
                         border.color: heightField.activeFocus ? "#7aa2f7" : "#292e42"
                     }
                 }
 
                 Text {
-                    height: 30
+                    height: Math.round(30 * windowProps.fontScale)
                     text: "characters"
                     color: "#a9b1d6"
                     verticalAlignment: Text.AlignVCenter
-                    font.pixelSize: 13
+                    font.pixelSize: Math.round(13 * windowProps.fontScale)
                 }
             }
 
             DarkCheckBox {
                 id: sizeLocalBox
-                leftPadding: 24
+                leftPadding: Math.round(24 * windowProps.fontScale)
                 enabled: windowProps.localAvailable
                 text: "Store for this project only"
             }
@@ -259,33 +288,32 @@ Controls.Dialog {
         // The third setting: the mode that a new MPI tab starts in, which is separate panes or a group or layout template.
         Column {
             width: parent.width
-            spacing: 6
-
+            spacing: Math.round(6 * windowProps.fontScale)
             Text {
                 text: "Mode of new MPI tabs"
                 color: "#c0caf5"
-                font.pixelSize: 13
+                font.pixelSize: Math.round(13 * windowProps.fontScale)
             }
 
             Controls.ComboBox {
                 id: defaultTabBox
                 width: parent.width
-                height: 30
+                height: Math.round(30 * windowProps.fontScale)
                 model: defaultTabList
                 textRole: "label"
                 valueRole: "value"
-                font.pixelSize: 13
+                font.pixelSize: Math.round(13 * windowProps.fontScale)
 
                 contentItem: Text {
-                    leftPadding: 8
+                    leftPadding: Math.round(8 * windowProps.fontScale)
                     text: defaultTabBox.displayText
                     color: "#c0caf5"
-                    font.pixelSize: 13
+                    font.pixelSize: Math.round(13 * windowProps.fontScale)
                     verticalAlignment: Text.AlignVCenter
                 }
                 background: Rectangle {
                     color: "#16161e"
-                    radius: 3
+                    radius: Math.round(3 * windowProps.fontScale)
                     border.width: 1
                     border.color: "#292e42"
                 }
@@ -297,7 +325,7 @@ Controls.Dialog {
                     contentItem: Text {
                         text: model.label
                         color: "#c0caf5"
-                        font.pixelSize: 13
+                        font.pixelSize: Math.round(13 * windowProps.fontScale)
                         verticalAlignment: Text.AlignVCenter
                     }
                     background: Rectangle {
@@ -308,7 +336,7 @@ Controls.Dialog {
 
             DarkCheckBox {
                 id: defaultTabLocalBox
-                leftPadding: 24
+                leftPadding: Math.round(24 * windowProps.fontScale)
                 enabled: windowProps.localAvailable
                 text: "Store for this project only"
             }
@@ -318,11 +346,90 @@ Controls.Dialog {
             }
         }
 
+        // The fourth setting: the base font size, in pixels. The font size of this window is applied at OK and is not
+        // stored; the default is stored and used by the windows that are opened later.
+        Column {
+            width: parent.width
+            spacing: Math.round(6 * windowProps.fontScale)
+            SettingHeading {
+                title: "Font size of this window"
+                onReset: windowFontSizeField.text = String(windowProps.builtinFontSize)
+            }
+
+            Row {
+                spacing: Math.round(8 * windowProps.fontScale)
+                Controls.TextField {
+                    id: windowFontSizeField
+                    width: Math.round(72 * windowProps.fontScale)
+                    height: Math.round(30 * windowProps.fontScale)
+                    color: "#c0caf5"
+                    font.pixelSize: Math.round(14 * windowProps.fontScale)
+                    validator: IntValidator { bottom: 1 }
+                    background: Rectangle {
+                        color: "#16161e"
+                        radius: Math.round(3 * windowProps.fontScale)
+                        border.width: windowFontSizeField.activeFocus ? 2 : 1
+                        border.color: windowFontSizeField.activeFocus ? "#7aa2f7" : "#292e42"
+                    }
+                }
+
+                Text {
+                    height: Math.round(30 * windowProps.fontScale)
+                    text: "pixels"
+                    color: "#a9b1d6"
+                    verticalAlignment: Text.AlignVCenter
+                    font.pixelSize: Math.round(13 * windowProps.fontScale)
+                }
+            }
+
+            SettingHeading {
+                title: "Default font size of new windows"
+                onReset: defaultFontSizeField.text = String(windowProps.builtinFontSize)
+            }
+
+            Row {
+                spacing: Math.round(8 * windowProps.fontScale)
+                Controls.TextField {
+                    id: defaultFontSizeField
+                    width: Math.round(72 * windowProps.fontScale)
+                    height: Math.round(30 * windowProps.fontScale)
+                    color: "#c0caf5"
+                    font.pixelSize: Math.round(14 * windowProps.fontScale)
+                    validator: IntValidator { bottom: 1 }
+                    background: Rectangle {
+                        color: "#16161e"
+                        radius: Math.round(3 * windowProps.fontScale)
+                        border.width: defaultFontSizeField.activeFocus ? 2 : 1
+                        border.color: defaultFontSizeField.activeFocus ? "#7aa2f7" : "#292e42"
+                    }
+                }
+
+                Text {
+                    height: Math.round(30 * windowProps.fontScale)
+                    text: "pixels"
+                    color: "#a9b1d6"
+                    verticalAlignment: Text.AlignVCenter
+                    font.pixelSize: Math.round(13 * windowProps.fontScale)
+                }
+            }
+
+            DarkCheckBox {
+                id: defaultFontSizeLocalBox
+                leftPadding: Math.round(24 * windowProps.fontScale)
+                enabled: windowProps.localAvailable
+                text: "Store for this project only"
+            }
+
+            SourceNote {
+                source: windowProps.defaultFontSizeSource
+            }
+        }
+
         Text {
             width: parent.width
-            text: "Takes effect the next time MPIEnsemble opens a window."
+            text: "The stored settings take effect the next time MPIEnsemble opens a window."
             color: "#a9b1d6"
-            font.pixelSize: 12
+            font.pixelSize: Math.round(12 * windowProps.fontScale)
             wrapMode: Text.WordWrap
         }
 
@@ -333,7 +440,7 @@ Controls.Dialog {
                 " (" + windowProps.localRule + ")" :
                 "Store for this project only is not available: " + windowProps.localReason
             color: "#a9b1d6"
-            font.pixelSize: 12
+            font.pixelSize: Math.round(12 * windowProps.fontScale)
             // A file name has no spaces, so it is broken anywhere; a reason is broken between words.
             wrapMode: windowProps.localAvailable ? Text.WrapAnywhere : Text.WordWrap
         }
@@ -343,20 +450,18 @@ Controls.Dialog {
             visible: dialog.errorText !== ""
             text: dialog.errorText
             color: "#f7768e"
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
             wrapMode: Text.WordWrap
         }
     }
 
     footer: Item {
-        implicitHeight: 50
-
+        implicitHeight: Math.round(50 * windowProps.fontScale)
         Row {
             anchors.right: parent.right
-            anchors.rightMargin: 16
+            anchors.rightMargin: Math.round(16 * windowProps.fontScale)
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 8
-
+            spacing: Math.round(8 * windowProps.fontScale)
             DialogButton {
                 text: "Cancel"
                 onClicked: dialog.reject()

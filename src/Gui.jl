@@ -270,6 +270,9 @@ mutable struct WindowState
     # The choices of the Appearance dialog's default tab mode, which repeat the templates of both kinds (see
     # `reload_default_tab_choices!`).
     const default_tab_list::Any
+    # The base font size of this window in pixels. It starts at the default font size and is changed only by the
+    # Appearance dialog, and it is not stored (see `set_font_size!`).
+    font_size::Int
 end
 
 # One choice of the Appearance dialog's default tab mode: the `label` shown and the `value` that the setting stores.
@@ -307,10 +310,12 @@ function WindowState(startup_input::AbstractString, tall_rows::Union{Nothing, In
     QML.addrole!(rows, "ended", tab_ended)
     win = WindowState(TabSet.Tabs(), Dict{Int, TabView}(), Set{Int}(), rows, pane_model(), mpi_tab_model(),
         props, tall_rows, String(startup_input), launch_options, rank_count, command, true, Int[], nothing, 0, 1,
-        locations, Settings.default_shortcuts(), Settings.default_appearance(), Settings.GroupTemplateState[], template_list(),
-        Settings.LayoutTemplateState[], layout_template_list(), default_tab_list())
+        locations, Settings.default_shortcuts(), Settings.default_appearance(), Settings.GroupTemplateState[],
+        template_list(), Settings.LayoutTemplateState[], layout_template_list(), default_tab_list(),
+        Settings.APPEARANCE_DEFAULT_FONT_SIZE)
     sync_shortcut_props!(win)
     sync_appearance_props!(win)
+    sync_font_props!(win)
     return win
 end
 
@@ -568,6 +573,7 @@ function run_single_repl(; startup_input::AbstractString = "", tall_rows = nothi
     win = WindowState(startup_input, tall, ranks; command = cmd)
     reload_shortcuts!(win)
     reload_appearance!(win)
+    set_font_size!(win, win.appearance.font_size.value)
     reload_group_templates!(win)
     reload_layout_templates!(win)
     register_functions!(win)
@@ -716,9 +722,10 @@ function register_functions!(win::WindowState)
         () -> delete_layout_template!(win, String(name)), win, "unexpected error"))
     QML.qmlfunction("openAppearance", () -> guarded(() -> appearance_dialog_open!(win), win, "unexpected error"))
     QML.qmlfunction("applyAppearance", (maximise, maximise_local, width, height, size_local, default_tab,
-            default_tab_local) -> guarded(() -> appearance_dialog_apply!(win, Bool(maximise), Bool(maximise_local),
-            String(width), String(height), Bool(size_local), String(default_tab), Bool(default_tab_local)),
-            win, "unexpected error"))
+            default_tab_local, font_size, font_size_local, window_font_size) -> guarded(() -> appearance_dialog_apply!(
+            win, Bool(maximise), Bool(maximise_local), String(width), String(height), Bool(size_local),
+            String(default_tab), Bool(default_tab_local), String(font_size), Bool(font_size_local),
+            String(window_font_size)), win, "unexpected error"))
     return nothing
 end
 
@@ -2740,6 +2747,28 @@ function sync_appearance_props!(win::WindowState)
     win.props["defaultTab"] = a.default_tab.value
     win.props["defaultTabSource"] = Settings.source_label(a.default_tab.source)
     win.props["defaultTabLocal"] = a.default_tab.local_value !== nothing
+    win.props["defaultFontSize"] = a.font_size.value
+    win.props["defaultFontSizeSource"] = Settings.source_label(a.font_size.source)
+    win.props["defaultFontSizeLocal"] = a.font_size.local_value !== nothing
+    # The built-in defaults, which the dialog's Reset buttons fill in.
+    win.props["builtinWidth"] = Settings.APPEARANCE_DEFAULT_SIZE.width
+    win.props["builtinHeight"] = Settings.APPEARANCE_DEFAULT_SIZE.height
+    win.props["builtinFontSize"] = Settings.APPEARANCE_DEFAULT_FONT_SIZE
+    return nothing
+end
+
+# Set the properties that scale the window's font sizes: `fontSize` is the base font size of the window in pixels, and
+# `fontScale` the factor that QML applies to each size it writes for `Settings.FONT_SIZE_NOMINAL`.
+function sync_font_props!(win::WindowState)
+    win.props["fontSize"] = win.font_size
+    win.props["fontScale"] = Settings.font_scale(win.font_size)
+    return nothing
+end
+
+# Set the base font size of this window, which takes effect at once. The stored default is not changed.
+function set_font_size!(win::WindowState, font_size::Integer)
+    win.font_size = font_size
+    sync_font_props!(win)
     return nothing
 end
 
@@ -2755,13 +2784,18 @@ function appearance_dialog_open!(win::WindowState)
     return ""
 end
 
-# Called from the Appearance dialog's OK button (see `Settings.apply_appearance`). Returns the error for the dialog, or
-# "" when the settings were stored. Nothing is written when the dialog's values are invalid.
+# Called from the Appearance dialog's OK button (see `Settings.apply_appearance`). `font_size` is the stored default
+# font size, and `window_font_size` the font size of this window, which is not stored. Returns the error for the dialog,
+# or "" when the settings were stored. Nothing is written, and the window's font size is unchanged, when a value of the
+# dialog is invalid.
 function appearance_dialog_apply!(win::WindowState, maximise::Bool, maximise_local::Bool, width::AbstractString,
-        height::AbstractString, size_local::Bool, default_tab::AbstractString, default_tab_local::Bool)
+        height::AbstractString, size_local::Bool, default_tab::AbstractString, default_tab_local::Bool,
+        font_size::AbstractString, font_size_local::Bool, window_font_size::AbstractString)
     try
+        window_size = Settings.parse_font_size_text(window_font_size, "Font size of this window")
         win.appearance = Settings.apply_appearance(win.locations; maximise, maximise_local, width, height, size_local,
-            default_tab, default_tab_local)
+            default_tab, default_tab_local, font_size, font_size_local)
+        set_font_size!(win, window_size)
     catch err
         (err isa ArgumentError || err isa Settings.SettingsError) || rethrow()
         return err.msg

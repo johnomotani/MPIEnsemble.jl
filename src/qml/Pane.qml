@@ -38,8 +38,7 @@ Rectangle {
     color: "#24283b"
     border.color: rankPane && !activeFocus ? "#3b4261" : "#7aa2f7"
     border.width: 2
-    radius: 4
-
+    radius: Math.round(4 * windowProps.fontScale)
     required property int paneId
     required property var rowModel
     required property var props
@@ -54,7 +53,7 @@ Rectangle {
     TextMetrics {
         id: metrics
         font.family: "monospace"
-        font.pixelSize: 13
+        font.pixelSize: Math.round(13 * windowProps.fontScale)
         text: "MMMMMMMMMM"
     }
 
@@ -174,8 +173,8 @@ Rectangle {
     ListView {
         id: view
         anchors.fill: parent
-        anchors.margins: 6
-        anchors.rightMargin: 22
+        anchors.margins: Math.round(6 * windowProps.fontScale)
+        anchors.rightMargin: Math.round(22 * windowProps.fontScale)
         clip: true
         model: rowModel
         boundsBehavior: Flickable.StopAtBounds
@@ -215,7 +214,7 @@ Rectangle {
             textFormat: Text.RichText
             wrapMode: Text.NoWrap
             font.family: "monospace"
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
             color: "#c0caf5"
             verticalAlignment: Text.AlignVCenter
         }
@@ -236,18 +235,18 @@ Rectangle {
     // thumb's fraction to the view. A press on the track moves the view by one page.
     Rectangle {
         id: bar
-        readonly property real minThumb: 24
+        readonly property real minThumb: Math.round(24 * windowProps.fontScale)
         readonly property real thumbHeight: Math.min(height, Math.max(minThumb, props.thumbSize * height))
         readonly property real room: height - thumbHeight
 
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.right: parent.right
-        anchors.topMargin: 6
-        anchors.bottomMargin: 6
-        anchors.rightMargin: 6
-        width: 12
-        radius: 3
+        anchors.topMargin: Math.round(6 * windowProps.fontScale)
+        anchors.bottomMargin: Math.round(6 * windowProps.fontScale)
+        anchors.rightMargin: Math.round(6 * windowProps.fontScale)
+        width: Math.round(12 * windowProps.fontScale)
+        radius: Math.round(3 * windowProps.fontScale)
         color: "#1f2335"
 
         Rectangle {
@@ -255,7 +254,7 @@ Rectangle {
             width: parent.width
             height: bar.thumbHeight
             y: props.thumbTop * bar.room
-            radius: 3
+            radius: Math.round(3 * windowProps.fontScale)
             color: "#7aa2f7"
         }
 
@@ -371,18 +370,18 @@ Rectangle {
     // mouse input, so presses and drags reach the output beneath it, and it is not part of the text selection.
     Rectangle {
         id: rankBadge
-        readonly property real padX: 5
-        readonly property real padY: 1
-        readonly property real minWidth: 20
+        readonly property real padX: Math.round(5 * windowProps.fontScale)
+        readonly property real padY: Math.round(1 * windowProps.fontScale)
+        readonly property real minWidth: Math.round(20 * windowProps.fontScale)
         visible: props.rankLabel !== ""
         enabled: false
         anchors.top: parent.top
-        anchors.topMargin: 6
+        anchors.topMargin: Math.round(6 * windowProps.fontScale)
         anchors.right: zoomButton.left
-        anchors.rightMargin: 4
+        anchors.rightMargin: Math.round(4 * windowProps.fontScale)
         width: Math.max(minWidth, badgeText.implicitWidth + 2 * padX)
         height: badgeText.implicitHeight + 2 * padY
-        radius: 4
+        radius: Math.round(4 * windowProps.fontScale)
         color: "#cc1f2335"
 
         Text {
@@ -390,7 +389,7 @@ Rectangle {
             anchors.centerIn: parent
             text: props.rankLabel
             color: "#a9b1d6"
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
         }
     }
 
@@ -404,12 +403,12 @@ Rectangle {
         readonly property color ink: props.zoomed ? "#7aa2f7" : "#a9b1d6"
         visible: rankPane
         anchors.top: parent.top
-        anchors.topMargin: 6
+        anchors.topMargin: Math.round(6 * windowProps.fontScale)
         anchors.right: selectButton.left
-        anchors.rightMargin: 4
+        anchors.rightMargin: Math.round(4 * windowProps.fontScale)
         width: side
         height: side
-        radius: 3
+        radius: Math.round(3 * windowProps.fontScale)
         color: zoomMouse.containsMouse ? "#3b4261" : "#cc1f2335"
         border.color: ink
         border.width: 1
@@ -430,7 +429,7 @@ Rectangle {
             x: zoomButton.side * 0.73 - width / 2
             y: zoomButton.side * 0.73 - height / 2
             width: zoomButton.side * 0.34
-            height: 2
+            height: Math.round(2 * windowProps.fontScale)
             rotation: 45
             color: zoomButton.ink
         }
@@ -458,12 +457,12 @@ Rectangle {
         readonly property real side: rankBadge.height
         visible: rankPane
         anchors.top: parent.top
-        anchors.topMargin: 6
+        anchors.topMargin: Math.round(6 * windowProps.fontScale)
         anchors.right: bar.left
-        anchors.rightMargin: 4
+        anchors.rightMargin: Math.round(4 * windowProps.fontScale)
         width: side
         height: side
-        radius: 3
+        radius: Math.round(3 * windowProps.fontScale)
         color: selectMouse.containsMouse ? "#3b4261" : "#cc1f2335"
         border.color: props.selected ? "#7aa2f7" : "#a9b1d6"
         border.width: 1
@@ -473,7 +472,7 @@ Rectangle {
             visible: props.selected
             anchors.centerIn: parent
             width: selectButton.side * 0.8
-            height: 2
+            height: Math.round(2 * windowProps.fontScale)
             color: "#7aa2f7"
             rotation: 45
         }
@@ -482,7 +481,7 @@ Rectangle {
             visible: props.selected
             anchors.centerIn: parent
             width: selectButton.side * 0.8
-            height: 2
+            height: Math.round(2 * windowProps.fontScale)
             color: "#7aa2f7"
             rotation: -45
         }
@@ -503,7 +502,7 @@ Rectangle {
 
     // Rearranging (Julia.setRearranging): a rank pane whose tab can be rearranged has the handles of RearrangeHandles.qml.
     property bool rearrangeable: false
-    property real gridSpacing: 8
+    property real gridSpacing: Math.round(8 * windowProps.fontScale)
     // The pane's block in its grid, zero-based, and the number of rows and columns that it spans (see Julia.moveRank).
     readonly property int gridRow: props.gridRow || 0
     readonly property int gridColumn: props.gridColumn || 0
@@ -537,41 +536,41 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.margins: 8
-        height: 36
-        radius: 4
+        anchors.margins: Math.round(8 * windowProps.fontScale)
+        height: Math.round(36 * windowProps.fontScale)
+        radius: Math.round(4 * windowProps.fontScale)
         color: "#292e42"
         border.color: "#e0af68"
         border.width: 1
 
         Text {
             anchors.left: parent.left
-            anchors.leftMargin: 12
+            anchors.leftMargin: Math.round(12 * windowProps.fontScale)
             anchors.right: rankPane ? parent.right : restartButton.left
-            anchors.rightMargin: 12
+            anchors.rightMargin: Math.round(12 * windowProps.fontScale)
             anchors.verticalCenter: parent.verticalCenter
             text: props.exitText
             elide: Text.ElideRight
             color: "#c0caf5"
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
         }
 
         Rectangle {
             id: restartButton
             visible: !pane.rankPane
             anchors.right: parent.right
-            anchors.rightMargin: 6
+            anchors.rightMargin: Math.round(6 * windowProps.fontScale)
             anchors.verticalCenter: parent.verticalCenter
-            width: 84
-            height: 26
-            radius: 3
+            width: Math.round(84 * windowProps.fontScale)
+            height: Math.round(26 * windowProps.fontScale)
+            radius: Math.round(3 * windowProps.fontScale)
             color: restartMouse.containsMouse ? "#7aa2f7" : "#3b4261"
 
             Text {
                 anchors.centerIn: parent
                 text: "Restart"
                 color: restartMouse.containsMouse ? "#1a1b26" : "#c0caf5"
-                font.pixelSize: 13
+                font.pixelSize: Math.round(13 * windowProps.fontScale)
             }
 
             MouseArea {

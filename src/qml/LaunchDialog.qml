@@ -19,8 +19,8 @@ Controls.Dialog {
 
     parent: Controls.Overlay.overlay
     anchors.centerIn: parent
-    width: 380
-    padding: 16
+    width: Math.round(380 * windowProps.fontScale)
+    padding: Math.round(16 * windowProps.fontScale)
     modal: true
     focus: true
     closePolicy: Controls.Popup.CloseOnEscape
@@ -61,18 +61,18 @@ Controls.Dialog {
     background: Rectangle {
         color: "#1f2335"
         border.color: "#292e42"
-        radius: 4
+        radius: Math.round(4 * windowProps.fontScale)
     }
 
     header: Text {
         text: dialog.title
         color: "#c0caf5"
-        font.pixelSize: 14
+        font.pixelSize: Math.round(14 * windowProps.fontScale)
         font.bold: true
-        leftPadding: 16
-        rightPadding: 16
-        topPadding: 12
-        bottomPadding: 4
+        leftPadding: Math.round(16 * windowProps.fontScale)
+        rightPadding: Math.round(16 * windowProps.fontScale)
+        topPadding: Math.round(12 * windowProps.fontScale)
+        bottomPadding: Math.round(4 * windowProps.fontScale)
     }
 
     // A button in the dark palette. `accent` marks the confirming button.
@@ -80,18 +80,17 @@ Controls.Dialog {
         id: button
         property bool accent: false
 
-        implicitWidth: 84
-        implicitHeight: 30
-
+        implicitWidth: Math.round(84 * windowProps.fontScale)
+        implicitHeight: Math.round(30 * windowProps.fontScale)
         contentItem: Text {
             text: button.text
             color: button.enabled ? "#c0caf5" : "#565f89"
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
         }
         background: Rectangle {
-            radius: 3
+            radius: Math.round(3 * windowProps.fontScale)
             color: !button.enabled ? "#1f2335" : button.accent ? "#3d59a1" : "#292e42"
             border.color: "#292e42"
             opacity: button.down ? 0.8 : 1
@@ -103,23 +102,22 @@ Controls.Dialog {
     component ChoiceButton: Controls.RadioButton {
         id: choice
 
-        height: 30
-        leftPadding: 24
-
+        height: Math.round(30 * windowProps.fontScale)
+        leftPadding: Math.round(24 * windowProps.fontScale)
         indicator: Rectangle {
-            x: 0
+            x: Math.round(0 * windowProps.fontScale)
             y: (choice.height - height) / 2
-            implicitWidth: 16
-            implicitHeight: 16
-            radius: 8
+            implicitWidth: Math.round(16 * windowProps.fontScale)
+            implicitHeight: Math.round(16 * windowProps.fontScale)
+            radius: Math.round(8 * windowProps.fontScale)
             color: "#16161e"
             border.color: choice.checked ? "#7aa2f7" : "#565f89"
 
             Rectangle {
                 anchors.centerIn: parent
-                width: 8
-                height: 8
-                radius: 4
+                width: Math.round(8 * windowProps.fontScale)
+                height: Math.round(8 * windowProps.fontScale)
+                radius: Math.round(4 * windowProps.fontScale)
                 color: choice.enabled ? "#7aa2f7" : "#565f89"
                 visible: choice.checked
             }
@@ -128,14 +126,13 @@ Controls.Dialog {
             text: choice.text
             color: choice.enabled ? "#c0caf5" : "#565f89"
             verticalAlignment: Text.AlignVCenter
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
         }
     }
 
     contentItem: Column {
         width: dialog.availableWidth
-        spacing: 10
-
+        spacing: Math.round(10 * windowProps.fontScale)
         // Return and Enter confirm, whichever control has the focus. `confirm` ignores a repeated answer.
         Shortcut {
             sequences: ["Return", "Enter"]
@@ -155,8 +152,7 @@ Controls.Dialog {
         }
 
         Row {
-            spacing: 8
-
+            spacing: Math.round(8 * windowProps.fontScale)
             ChoiceButton {
                 id: mpiRadio
                 text: "MPI with"
@@ -165,15 +161,15 @@ Controls.Dialog {
 
             Controls.TextField {
                 id: field
-                width: 72
-                height: 30
+                width: Math.round(72 * windowProps.fontScale)
+                height: Math.round(30 * windowProps.fontScale)
                 enabled: mpiRadio.checked
                 placeholderText: "4"
                 placeholderTextColor: "#565f89"
                 color: "#c0caf5"
                 selectionColor: "#3d59a1"
                 selectedTextColor: "#c0caf5"
-                font.pixelSize: 14
+                font.pixelSize: Math.round(14 * windowProps.fontScale)
                 selectByMouse: true
                 validator: IntValidator {
                     bottom: 1
@@ -181,17 +177,17 @@ Controls.Dialog {
                 }
                 background: Rectangle {
                     color: field.enabled ? "#16161e" : "#1f2335"
-                    radius: 3
+                    radius: Math.round(3 * windowProps.fontScale)
                     border.color: field.activeFocus ? "#7aa2f7" : "#292e42"
                 }
             }
 
             Text {
-                height: 30
+                height: Math.round(30 * windowProps.fontScale)
                 text: "ranks"
                 color: "#c0caf5"
                 verticalAlignment: Text.AlignVCenter
-                font.pixelSize: 13
+                font.pixelSize: Math.round(13 * windowProps.fontScale)
             }
         }
 
@@ -200,7 +196,7 @@ Controls.Dialog {
             width: parent.width
             text: "Whole number of MPI ranks, 1 or more"
             color: "#a9b1d6"
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
             wrapMode: Text.WordWrap
         }
 
@@ -209,24 +205,24 @@ Controls.Dialog {
         Text {
             text: "Command (optional)"
             color: "#c0caf5"
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
         }
 
         Controls.TextField {
             id: commandField
             width: parent.width
-            height: 30
+            height: Math.round(30 * windowProps.fontScale)
             enabled: mpiRadio.checked
             placeholderText: "empty: julia -q"
             placeholderTextColor: "#565f89"
             color: "#c0caf5"
             selectionColor: "#3d59a1"
             selectedTextColor: "#c0caf5"
-            font.pixelSize: 14
+            font.pixelSize: Math.round(14 * windowProps.fontScale)
             selectByMouse: true
             background: Rectangle {
                 color: commandField.enabled ? "#16161e" : "#1f2335"
-                radius: 3
+                radius: Math.round(3 * windowProps.fontScale)
                 border.color: commandField.activeFocus ? "#7aa2f7" : "#292e42"
             }
         }
@@ -237,20 +233,18 @@ Controls.Dialog {
             text: dialog.commandError !== "" && mpiRadio.checked ? dialog.commandError :
                 "Program and arguments, separated by spaces; quote an argument that contains spaces"
             color: dialog.commandError !== "" && mpiRadio.checked ? "#f7768e" : "#a9b1d6"
-            font.pixelSize: 13
+            font.pixelSize: Math.round(13 * windowProps.fontScale)
             wrapMode: Text.WordWrap
         }
     }
 
     footer: Item {
-        implicitHeight: 50
-
+        implicitHeight: Math.round(50 * windowProps.fontScale)
         Row {
             anchors.right: parent.right
-            anchors.rightMargin: 16
+            anchors.rightMargin: Math.round(16 * windowProps.fontScale)
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 8
-
+            spacing: Math.round(8 * windowProps.fontScale)
             DialogButton {
                 text: "Cancel"
                 onClicked: dialog.cancel()

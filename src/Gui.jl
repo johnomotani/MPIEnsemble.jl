@@ -78,25 +78,27 @@ end
 
 # A rank group of an MPI tab: the combined output of some of its ranks, shown in a group pane in the groups mode (see
 # `set_mode!`). `id` identifies the group for the window's calls, and is not reused in the tab. `ranks` are in increasing
-# order, and the first of them is the primary rank of the group. `rows` is the model of the group pane's rows. `view` is
+# order, and the first of them is the primary rank of the group. `spec` is the rank specification that the group was
+# added from (see `add_rank_group!`). `rows` is the model of the group pane's rows. `view` is
 # the combined view that fills them, which exists while the tab has panes. `barriers` are the times of the input that
 # ends a line, as in `MpiTab`. `props` holds the properties that the group pane reads: `selected` and `zoomed`.
 mutable struct RankGroup
     const id::Int
     const title::String
     const ranks::Vector{Int}
+    const spec::String
     const rows::Any
     view::Union{Nothing, CombinedPanes.CombinedView}
     const barriers::Vector{UInt64}
     const props::QML.JuliaPropertyMap
 end
 
-function RankGroup(id::Int, title::String, ranks::Vector{Int})
+function RankGroup(id::Int, title::String, ranks::Vector{Int}, spec::String)
     props = QML.JuliaPropertyMap()
     props["label"] = ""
     props["selected"] = false
     props["zoomed"] = false
-    return RankGroup(id, title, ranks, row_model(), nothing, UInt64[], props)
+    return RankGroup(id, title, ranks, spec, row_model(), nothing, UInt64[], props)
 end
 
 """
@@ -240,6 +242,10 @@ mutable struct WindowState
     shortcuts::Dict{Symbol, Settings.ShortcutState}
     # The appearance settings, which are read when the window opens (see `Settings.load_appearance`).
     appearance::Settings.AppearanceState
+    # The group templates in the settings files, sorted by name, and the model of their names that the Mode menu
+    # repeats (see `reload_group_templates!`).
+    group_templates::Vector{Settings.GroupTemplateState}
+    const template_list::Any
 end
 
 function WindowState(startup_input::AbstractString, tall_rows::Union{Nothing, Int},
@@ -261,13 +267,15 @@ function WindowState(startup_input::AbstractString, tall_rows::Union{Nothing, In
     props["mode"] = "separate"
     props["primaryRank"] = 0
     props["primaryCount"] = 0
+    props["hasGroups"] = false
+    props["hasGroupTemplates"] = false
     rows = QML.JuliaItemModel(TabSet.Tab[], false)
     QML.addrole!(rows, "tabId", t -> t.id)
     QML.addrole!(rows, "tabTitle", t -> TabSet.tab_label(t, tab_ended(t)))
     QML.addrole!(rows, "ended", tab_ended)
     win = WindowState(TabSet.Tabs(), Dict{Int, TabView}(), Set{Int}(), rows, pane_model(), mpi_tab_model(),
         props, tall_rows, String(startup_input), launch_options, rank_count, command, true, Int[], nothing, 0, 1,
-        locations, Settings.default_shortcuts(), Settings.default_appearance())
+        locations, Settings.default_shortcuts(), Settings.default_appearance(), Settings.GroupTemplateState[], template_list())
     sync_shortcut_props!(win)
     sync_appearance_props!(win)
     return win
@@ -497,11 +505,12 @@ function run_single_repl(; startup_input::AbstractString = "", tall_rows = nothi
     win = WindowState(startup_input, tall, ranks; command = cmd)
     reload_shortcuts!(win)
     reload_appearance!(win)
+    reload_group_templates!(win)
     register_functions!(win)
     WINDOW_OPEN[] = true
     try
         QML.loadqml(QML_MAIN; tabModel = win.tab_rows, replModel = win.repl_panes, mpiTabs = win.mpi_tabs,
-            windowProps = win.props)
+            windowProps = win.props, templateList = win.template_list)
         register_qml_teardown!()
         open_startup_tab!(win)
         run_loop!(win)
@@ -590,6 +599,13 @@ function register_functions!(win::WindowState)
         () -> toggle_group_zoom_tab!(win, Int(id), Int(group_id)), win, nothing))
     QML.qmlfunction("rankSpecPreview", (id, text) -> guarded(
         () -> rank_spec_preview(win, Int(id), String(text)), win, "error:unexpected error"))
+    QML.qmlfunction("defaultTemplateName", () -> guarded(() -> default_group_template_name(win), win, ""))
+    QML.qmlfunction("saveGroupTemplate", (id, name, local_layer) -> guarded(
+        () -> save_group_template!(win, Int(id), String(name), Bool(local_layer)), win, "unexpected error"))
+    QML.qmlfunction("selectGroupTemplate", (id, name) -> guarded(
+        () -> select_group_template!(win, Int(id), String(name)), win, "unexpected error"))
+    QML.qmlfunction("deleteGroupTemplate", name -> guarded(
+        () -> delete_group_template!(win, String(name)), win, "unexpected error"))
     QML.qmlfunction("openAppearance", () -> guarded(() -> appearance_dialog_open!(win), win, "unexpected error"))
     QML.qmlfunction("applyAppearance", (maximise, maximise_local, width, height, size_local) ->
         guarded(() -> appearance_dialog_apply!(win, Bool(maximise), Bool(maximise_local), String(width),
@@ -1366,7 +1382,7 @@ function add_rank_group!(win::WindowState, id::Int, text::AbstractString)
         return err.msg
     end
     mpi.group_count += 1
-    group = RankGroup(mpi.group_count, "Ranks " * join(ranks, ", "), ranks)
+    group = RankGroup(mpi.group_count, "Ranks " * join(ranks, ", "), ranks, String(text))
     push!(mpi.groups, group)
     renumber_groups!(mpi)
     push!(mpi.group_list, group)
@@ -1544,6 +1560,7 @@ function remove_rank_group!(win::WindowState, id::Int, group_id::Int)
     renumber_groups!(mpi)
     isempty(mpi.groups) && set_mode!(win, mpi, :separate)
     sync_selection_props!(mpi)
+    sync_mode_props!(win)
     return nothing
 end
 
@@ -1672,6 +1689,97 @@ function rank_spec_preview(win::WindowState, id::Int, text::AbstractString)
     end
 end
 
+# The model of the group template names that the Mode menu repeats, with the role `templateName`.
+function template_list()
+    model = QML.JuliaItemModel(Settings.GroupTemplateState[], false)
+    QML.addrole!(model, "templateName", t -> t.name)
+    return model
+end
+
+# The group template named `name` in the window, or `nothing` when there is none.
+function find_group_template(win::WindowState, name::AbstractString)
+    i = findfirst(t -> t.name == name, win.group_templates)
+    return i === nothing ? nothing : win.group_templates[i]
+end
+
+# The name that the Save group template dialog suggests: "template" followed by the least number from 1 that no
+# template of the window has.
+function default_group_template_name(win::WindowState)
+    n = 1
+    while find_group_template(win, "template$n") !== nothing
+        n += 1
+    end
+    return "template$n"
+end
+
+# Read the group templates from the settings files into `win`, and set the properties and the model that the Mode
+# menu reads. A settings file that cannot be read, or holds an invalid template, throws `Settings.SettingsError`.
+function reload_group_templates!(win::WindowState)
+    templates = Settings.load_group_templates(win.locations)
+    win.group_templates = templates
+    n = length(win.template_list)
+    n > 0 && QML.remove_rows!(win.template_list, 1, n)
+    for template in templates
+        push!(win.template_list, template)
+    end
+    sync_mode_props!(win)
+    return nothing
+end
+
+# Save the rank groups of the MPI tab `id` as the group template `name` in the local project when `local_layer` is true,
+# else in the global settings file (see `Settings.save_group_template`). Returns "" when it was saved, else the message
+# for the user, and nothing is written.
+function save_group_template!(win::WindowState, id::Int, name::AbstractString, local_layer::Bool)
+    mpi = mpi_state(win, id, "a group template")
+    isempty(mpi.groups) && return "the tab has no rank groups to save"
+    try
+        Settings.save_group_template(win.locations, name, [g.spec for g in mpi.groups]; local_layer)
+    catch err
+        (err isa ArgumentError || err isa Settings.SettingsError) || rethrow()
+        return err.msg
+    end
+    reload_group_templates!(win)
+    return ""
+end
+
+# Replace the rank groups of the MPI tab `id` with those of the group template `name`, which shows the groups. Returns
+# "" when the groups were replaced, else the message for the user, and the groups are unchanged. A specification that
+# does not parse for the ranks of this tab refuses the template, as a template may have been saved from a tab with more
+# ranks.
+function select_group_template!(win::WindowState, id::Int, name::AbstractString)
+    mpi = mpi_state(win, id, "a group template")
+    template = find_group_template(win, name)
+    template === nothing && return "there is no group template named \"$name\""
+    for spec in template.specs
+        try
+            parse_rank_spec(spec, mpi.nranks)
+        catch err
+            err isa ArgumentError || rethrow()
+            return err.msg
+        end
+    end
+    for group_id in [g.id for g in mpi.groups]
+        remove_rank_group!(win, id, group_id)
+    end
+    for spec in template.specs
+        add_rank_group!(win, id, spec) == "" ||
+            error("rank group specification $(repr(spec)) of group template $(repr(name)) was checked but not added")
+    end
+    return ""
+end
+
+# Delete the group template `name` from the settings files. Returns "" when it was deleted, else the message for the user.
+function delete_group_template!(win::WindowState, name::AbstractString)
+    try
+        Settings.delete_group_template(win.locations, name)
+    catch err
+        (err isa ArgumentError || err isa Settings.SettingsError) || rethrow()
+        return err.msg
+    end
+    reload_group_templates!(win)
+    return ""
+end
+
 function mpi_state(win::WindowState, id::Int, what::AbstractString)
     tab = win.tabs.tabs[TabSet.index_of(win.tabs, id)]
     tab.kind === :mpi || error("tab $id is not an MPI tab, so it has no $what")
@@ -1679,13 +1787,15 @@ function mpi_state(win::WindowState, id::Int, what::AbstractString)
 end
 
 # Set the window properties that the Mode menu reads for the selected tab: `modeEnabled` is true when it is an MPI
-# tab, and then `mode` is "separate" or "combined", `primaryRank` is the primary rank and `primaryCount` is the tab's
-# number of ranks. For any other tab, or no tab, they are "separate", 0 and 0.
+# tab, and then `mode` is "separate", "combined" or "groups", `primaryRank` is the primary rank and `primaryCount` is
+# the tab's number of ranks. `hasGroups` is true when the tab has rank groups. `hasGroupTemplates` is true when the
+# window has group templates. For any other tab, or no tab, they are "separate", 0, 0 and false.
 function sync_mode_props!(win::WindowState)
     tab = selected_tab(win)
     mpi = tab !== nothing && tab.kind === :mpi ? tab.state : nothing
     values = (modeEnabled = mpi !== nothing, mode = mpi === nothing ? "separate" : String(mpi.mode),
-        primaryRank = mpi === nothing ? 0 : mpi.primary, primaryCount = mpi === nothing ? 0 : mpi.nranks)
+        primaryRank = mpi === nothing ? 0 : mpi.primary, primaryCount = mpi === nothing ? 0 : mpi.nranks,
+        hasGroups = mpi !== nothing && !isempty(mpi.groups), hasGroupTemplates = !isempty(win.group_templates))
     for (key, value) in pairs(values)
         k = String(key)
         value == win.props[k] || (win.props[k] = value)

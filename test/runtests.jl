@@ -9,6 +9,9 @@ end
 using MPIEnsemble
 
 @testset "MPIEnsemble" begin
+    @testset "fully precompiled" begin
+        @test MPIEnsemble.fully_precompiled
+    end
     include("test_rankspec.jl")
     include("test_main.jl")
     include("test_gui.jl")

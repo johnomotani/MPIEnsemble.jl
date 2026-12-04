@@ -19,8 +19,8 @@ Environment
         Not read by the wrapper. It is inherited by the child, as is the rest of the environment.
 
 Command line
-    `wrapper.py` alone runs the default command, `julia -q`, where `julia` is found on PATH. The
-    launcher must put the Julia executable it wants first on PATH.
+    `wrapper.py` alone runs the default command, `julia` as found on PATH. The launcher must put the Julia
+    executable it wants first on PATH.
 
     `wrapper.py -- COMMAND [ARGUMENT...]` runs COMMAND with the given arguments, exactly as given: the
     first is looked up on PATH, and the rest are passed unchanged. Everything after `--` is the command.
@@ -98,7 +98,7 @@ RANK_VARIABLES = (
     ("PMIX_RANK", "OMPI_COMM_WORLD_SIZE"),
     ("PMI_RANK", "PMI_SIZE"),
 )
-DEFAULT_COMMAND = ["julia", "-q"]
+DEFAULT_COMMAND = ["julia"]
 
 # Prefix of messages on stderr. Includes the rank once it is known.
 prefix = "wrapper"

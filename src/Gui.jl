@@ -221,7 +221,7 @@ function MpiTab(nranks::Int, command::Vector{String} = String[])
 end
 
 # The command of an MPI tab as the tab shows it. The default command is named as such.
-command_display(command::Vector{String}) = isempty(command) ? "julia -q (default)" : shell_join(command)
+command_display(command::Vector{String}) = isempty(command) ? "julia (default)" : shell_join(command)
 
 # State of the window. `views` maps the pane ids of the open panes to their views, and `closed_panes`
 # holds the ids of the panes that were closed. `tab_rows` is the tab bar's model, and `mpi_tabs` is the
@@ -511,10 +511,9 @@ the window. A tab whose REPL has ended is labelled "(ended)" and its title is di
 tab is shown and takes keyboard input, but the other tabs keep running, and their output is read while
 they are hidden. Each tab keeps its scroll position while hidden. Closing the window ends every tab's REPL.
 
-The window starts `julia -q --startup-file=no` in a pseudo-terminal, sized to the pane. When the
-first `julia> ` prompt appears, `startup_input` is written to the pseudo-terminal, as if typed. Use
-`"\\r"` at the end of each line to submit it. Only the first REPL tab opened in the window receives
-`startup_input`.
+The window starts `julia --startup-file=no` in a pseudo-terminal, sized to the pane. When the first `julia> `
+prompt appears, `startup_input` is written to the pseudo-terminal, as if typed. Use `"\\r"` at the end of each line
+to submit it. Only the first REPL tab opened in the window receives `startup_input`.
 
 With `tall_rows = nothing` (the default), the pseudo-terminal has as many rows as the pane. An
 integer `tall_rows` gives the pseudo-terminal and the screen model `max(tall_rows, rows that fit the

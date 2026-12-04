@@ -5,8 +5,14 @@ module MpiLauncher
 
 import MPIPreferences
 import TOML
+import Python_jll
+import MPICH_jll
+import OpenMPI_jll
+import MPItrampoline_jll
+import MPIABI_jll
 using Sockets: listen, accept
 import ..Settings: select_local_project, project_flag
+import ..Resources
 
 export Frame, Job, RankConnection, FrameDecoder, encode_frame, decode!, launch, shutdown!, kill!,
     take_frame!, is_closing, send_input!, send_resize!, send_interrupt!, exit_status, mpiexec_command, python_executable
@@ -28,7 +34,6 @@ const EXIT_LENGTH = 8
 const SOCKET_PATH_LIMIT = 100
 const SOCKET_NAME = "ranks.sock"
 const MIN_PYTHON = (3, 11)
-const WRAPPER_SCRIPT = joinpath(@__DIR__, "wrapper", "wrapper.py")
 const RANK_TERM = "xterm-256color"
 # The separator between the entries of JULIA_LOAD_PATH.
 const LOAD_PATH_SEPARATOR = Sys.iswindows() ? ";" : ":"
@@ -43,7 +48,10 @@ const JLL_BINARIES = ("MPICH_jll", "OpenMPI_jll", "MPItrampoline_jll", "MPIABI_j
 const STARTUP_LD_LIBRARY_PATH = Ref{Union{Nothing, String}}(nothing)
 
 function __init__()
-    STARTUP_LD_LIBRARY_PATH[] = get(ENV, "LD_LIBRARY_PATH", nothing)
+    startup = startup_environment()
+    STARTUP_LD_LIBRARY_PATH[] = startup === nothing ? get(ENV, "LD_LIBRARY_PATH", nothing) :
+        get(startup, "LD_LIBRARY_PATH", nothing)
+    restore_python_home!(startup)
     return nothing
 end
 
@@ -205,20 +213,22 @@ function system_mpiexec()
     return mpiexec_from_preference(getfield(system, :mpiexec_path))
 end
 
-# Load the named JLL, which is a dependency of MPIEnsemble, and return its mpiexec().
+# The MPI JLL module with the name `name`, one of JLL_BINARIES. The JLLs are imported with the package, so a compiled
+# app built with JuliaC contains them.
+function mpi_jll(name::AbstractString)
+    jlls = (MPICH_jll, OpenMPI_jll, MPItrampoline_jll, MPIABI_jll)
+    i = findfirst(==(name), JLL_BINARIES)
+    i === nothing && error("$name is not one of the JLL binaries $(JLL_BINARIES)")
+    return jlls[i]
+end
+
+# Return the mpiexec() of the named JLL.
 function jll_mpiexec(name::AbstractString)
-    pkgid = Base.identify_package(parentmodule(@__MODULE__), name)
-    pkgid === nothing && error("$name is not in the manifest of MPIEnsemble, so its mpiexec cannot be found; " *
-        "resolve the package environment that loads MPIEnsemble")
-    jll = try
-        Base.require(pkgid)
-    catch e
-        error("cannot load $name for its mpiexec: " * sprint(showerror, e))
-    end
+    jll = mpi_jll(name)
     isdefined(jll, :mpiexec) || error("$name does not provide mpiexec for MPIPreferences.binary = " *
         "\"$(MPIPreferences.binary)\"; a JLL provides its MPI only when MPIPreferences.binary names it, so set " *
         "MPIPreferences.binary to \"$name\" to use it")
-    cmd = Base.invokelatest(getfield(jll, :mpiexec))
+    cmd = getfield(jll, :mpiexec)()
     cmd isa Cmd || error("$name.mpiexec() returned a $(typeof(cmd)), not a Cmd")
     return cmd
 end
@@ -238,39 +248,38 @@ The path of the Python interpreter from Python_jll, which runs wrapper.py in eac
 the command that `Python_jll.python()` returns. That command also sets LD_LIBRARY_PATH, which the interpreter
 does not need, as it finds its library from its own location; so only the program is used.
 
-Python_jll is loaded by the first call. Its initialisation sets PYTHONHOME in the process environment, which
-is restored afterwards, so the julia and MPI processes started later do not inherit it.
-
-Throws an error if Python_jll is not in the manifest of MPIEnsemble or its executable is missing.
+Throws an error if the executable is missing.
 """
 function python_executable()
-    jll = load_python_jll()
-    python = Base.invokelatest(getfield(jll, :python))
+    python = Python_jll.python()
     return String(first(python.exec))
 end
 
-# Load Python_jll, a dependency of MPIEnsemble, and undo the changes its initialisation makes to ENV.
-function load_python_jll()
-    pkgid = Base.identify_package(parentmodule(@__MODULE__), "Python_jll")
-    pkgid === nothing && error("Python_jll is not in the manifest of MPIEnsemble, so its Python cannot be " *
-        "found; resolve the package environment that loads MPIEnsemble")
-    before = Dict(ENV)
-    try
-        return Base.require(pkgid)
-    finally
-        restore_environment!(before)
-    end
-end
-
-# Make ENV hold exactly the entries of `before`.
-function restore_environment!(before::Dict{String, String})
-    for key in collect(keys(ENV))
-        haskey(before, key) || delete!(ENV, key)
-    end
-    for (key, value) in before
-        get(ENV, key, nothing) == value || (ENV[key] = value)
+# Python_jll's initialisation sets PYTHONHOME to its own directory in the process environment. The julia and MPI
+# processes started later must not inherit that, so the variable is set back to its start-up value, or removed if the
+# process started without one. Without a start-up environment (see `startup_environment`), it is removed.
+function restore_python_home!(startup::Union{Nothing, AbstractDict})
+    get(ENV, "PYTHONHOME", nothing) == Python_jll.artifact_dir || return nothing
+    original = startup === nothing ? nothing : get(startup, "PYTHONHOME", nothing)
+    if original === nothing
+        delete!(ENV, "PYTHONHOME")
+    else
+        ENV["PYTHONHOME"] = original
     end
     return nothing
+end
+
+# The environment that the process started with, as a dictionary, read from /proc/self/environ. It is `nothing` where
+# that file does not exist. Initialisers of packages loaded with this one change ENV, so it is read from the file.
+function startup_environment()
+    path = "/proc/self/environ"
+    isfile(path) || return nothing
+    env = Dict{String, String}()
+    for entry in split(read(path, String), '\0'; keepempty = false)
+        key, value = split(entry, '='; limit = 2)
+        env[String(key)] = String(value)
+    end
+    return env
 end
 
 # Checks that `python` is an executable that runs Python 3.11 or later, and returns it. The check runs the
@@ -299,16 +308,6 @@ function socket_directory()
             "use a shorter XDG_RUNTIME_DIR")
     end
     return directory, path
-end
-
-# The PATH of the ranks. The default command runs the julia of this process, so the directory of that julia
-# comes first. An explicit command is run through the PATH of this process as it is.
-function rank_path(command::AbstractVector{<:AbstractString})
-    existing = get(ENV, "PATH", "")
-    isempty(command) || return existing
-    julia = joinpath(Sys.BINDIR, "julia")
-    isfile(julia) || error("julia was not found at $julia, which the MPI ranks need to run")
-    return isempty(existing) ? Sys.BINDIR : Sys.BINDIR * ":" * existing
 end
 
 """
@@ -826,18 +825,19 @@ end
 function launcher_environment(launcher_env, load_path::Union{Nothing, AbstractString},
         project::Union{Nothing, AbstractString})
     env = if launcher_env === nothing
-        d = Dict{String, String}(ENV)
-        startup = STARTUP_LD_LIBRARY_PATH[]
-        if startup === nothing
-            delete!(d, "LD_LIBRARY_PATH")
-        else
-            d["LD_LIBRARY_PATH"] = startup
-        end
-        d
+        Dict{String, String}(ENV)
     else
         Dict{String, String}(let (key, value) = split(entry, "="; limit = 2)
             String(key) => String(value)
         end for entry in launcher_env)
+    end
+    # The launcher's environment can carry a LD_LIBRARY_PATH that a JLL set when it loaded (the MPI JLL's mpiexec
+    # command does so in a compiled app). The launcher and the ranks use the one from the start of the process.
+    startup = STARTUP_LD_LIBRARY_PATH[]
+    if startup === nothing
+        delete!(env, "LD_LIBRARY_PATH")
+    else
+        env["LD_LIBRARY_PATH"] = startup
     end
     delete!(env, "JULIA_LOAD_PATH")
     load_path === nothing || (env["JULIA_LOAD_PATH"] = String(load_path))
@@ -848,7 +848,7 @@ end
 
 """
     launch(nranks, rows, cols; launcher = nothing, python = python_executable(),
-        timeout = 60, wrapper = WRAPPER_SCRIPT, command = String[]) -> Job
+        timeout = 60, wrapper = Resources.resource_path("wrapper", "wrapper.py"), command = String[]) -> Job
 
 Start `nranks` wrappers under `launcher`, as `launcher -n nranks python wrapper [-- command...]`, and return once
 all of them have connected and been sent the initial terminal size of `rows` by `cols` characters.
@@ -864,7 +864,7 @@ TERM=xterm-256color. Their JULIA_LOAD_PATH is this process's, with the entries o
 `rank_load_path`); it is not set when nothing is left. Their JULIA_PROJECT is the project that the local settings
 choose for the current directory (see `rank_project`); it is not set when there is none, so Julia's default applies.
 A `--project` given in `command` overrides JULIA_PROJECT, as in any Julia process. An empty `command`, the default,
-runs `julia -q` from the directory of the julia running this process: that directory comes first on the ranks' PATH.
+runs `julia -q`, with `julia` found on the PATH of this process.
 `timeout` is the number of seconds allowed for all the ranks to connect.
 
 Throws an error, after stopping the launcher, if the launcher is not found, exits before all ranks connect,
@@ -875,7 +875,7 @@ is started, if the project given by `--project` or JULIA_PROJECT cannot be used 
 MPIPreferences cannot be used (see `project_mpiexec`).
 """
 function launch(nranks::Integer, rows::Integer, cols::Integer; launcher::Union{Cmd, Nothing} = nothing,
-        python::AbstractString = python_executable(), timeout::Real = 60, wrapper::AbstractString = WRAPPER_SCRIPT,
+        python::AbstractString = python_executable(), timeout::Real = 60, wrapper::AbstractString = Resources.resource_path("wrapper", "wrapper.py"),
         command::AbstractVector{<:AbstractString} = String[])
     nranks >= 1 || throw(ArgumentError("the number of ranks must be at least 1, got $nranks"))
     timeout > 0 || throw(ArgumentError("the timeout must be positive, got $timeout"))
@@ -893,7 +893,7 @@ function launch(nranks::Integer, rows::Integer, cols::Integer; launcher::Union{C
     server = listen(socket_path)
     process = nothing
     try
-        environment = Pair{String, String}["MPIENSEMBLE_SOCKET" => socket_path, "PATH" => rank_path(command),
+        environment = Pair{String, String}["MPIENSEMBLE_SOCKET" => socket_path, "PATH" => get(ENV, "PATH", ""),
             "TERM" => RANK_TERM]
         argv = [setsid; launcher.exec; "-n"; string(nranks); python; String(wrapper)]
         # The command follows "--", so that the wrapper reads it whatever its arguments are.

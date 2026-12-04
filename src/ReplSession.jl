@@ -70,10 +70,10 @@ process_subject(rank::Bool) = rank ? "The command" : "Julia"
 """
     julia_repl_command() -> Cmd
 
-The command that runs a Julia REPL with the same Julia executable as the current process.
+The command that runs a Julia REPL: `julia`, found on the PATH of this process.
 """
 function julia_repl_command()
-    argv = [Base.julia_cmd().exec...; "-q"; "--startup-file=no"]
+    argv = ["julia"; "-q"; "--startup-file=no"]
     return addenv(Cmd(argv), "TERM" => "xterm-256color")
 end
 

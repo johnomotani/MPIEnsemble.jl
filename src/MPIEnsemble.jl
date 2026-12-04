@@ -18,6 +18,7 @@ include("OutputCompare.jl")
 include("CombinedStream.jl")
 include("PtyOutput.jl")
 include("Settings.jl")
+include("Resources.jl")
 include("MpiLauncher.jl")
 include("ReplSession.jl")
 include("PaneModel.jl")
@@ -115,7 +116,7 @@ The first argument, if any, is the rank count: `0` makes the window's only tab a
 a positive integer `N` makes it an MPI tab with `N` ranks. Every argument after the rank count is the command that
 each rank runs, with the executable first, as in `julia --project -m MPIEnsemble 4 julia --project -t2`. Each
 argument is taken as it is given, with no splitting. Without a command, the ranks run the default command, which is
-`julia -q` from the directory of the running Julia (see `MpiLauncher.launch`). A command given with the rank count
+`julia -q`, with `julia` found on the PATH (see `MpiLauncher.launch`). A command given with the rank count
 0, or without a rank count, is an error. Without an argument, the window has no tab until its launch dialog is
 answered: "Serial Julia REPL" opens a REPL tab, and "MPI with N ranks" opens an MPI tab, which runs the command
 typed in the dialog's command field, if any. Cancel closes the window. No MPI ranks are launched by this function

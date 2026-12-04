@@ -63,9 +63,9 @@ with two threads each:
 ensemble 4 /opt/julia/bin/julia --project -t2
 ```
 
-Without a command, each rank runs the default command, `julia -q`, from the directory of the running Julia.
-An explicit command replaces the default entirely: `-q` is not added to it, and the directory of the running
-Julia is not put first on the PATH. With `4 julia --project -t1`, each rank runs `julia --project -t1` from the PATH.
+Without a command, each rank runs the default command, `julia -q`, with `julia` found on the PATH.
+An explicit command replaces the default entirely: `-q` is not added to it. With `4 julia --project -t1`, each rank runs
+`julia --project -t1` from the PATH.
 
 The ranks get the `JULIA_LOAD_PATH` of the process that started them, except the entries that the Pkg app
 shim adds for `ensemble`; if nothing is left, the ranks have none, and Julia's default applies. A `--project`
@@ -256,6 +256,31 @@ output. Window resizes change only the columns, unless the pane is taller than t
 effect is that the REPL's `displaysize` reports the tall row count instead of the pane height, so
 output is not truncated to the pane height, and programs that use the terminal height see the tall
 count. An invalid value, such as `0` or `abc`, is an error when the window is opened.
+
+## Compiled app
+
+The app can also be compiled with [JuliaC](https://github.com/JuliaLang/JuliaC.jl), which avoids most of the start-up
+time. Install JuliaC in an environment of its own, not in the environment of MPIEnsemble:
+
+```
+julia --project=/path/to/juliac-env -e 'using Pkg; Pkg.add("JuliaC")'
+```
+
+Build the app into a bundle directory, then copy the QML files and the wrapper script into the bundle, because the
+compiled app reads them from `share/MPIEnsemble` in the bundle:
+
+```
+julia --project=/path/to/juliac-env -e 'using JuliaC; JuliaC.main(ARGS)' -- --output-exe ensemble \
+    --bundle ensemble-app /path/to/MPIEnsemble.jl
+mkdir -p ensemble-app/share/MPIEnsemble
+cp -r /path/to/MPIEnsemble.jl/src/qml /path/to/MPIEnsemble.jl/src/wrapper ensemble-app/share/MPIEnsemble/
+```
+
+The build takes a few minutes. The ranks and the serial Julia REPL tab run `julia` found on `PATH`, so a `julia` must be
+on `PATH` when the app runs; the bundle does not include one.
+
+On a display, the compiled app was run with a 2-rank MPI tab using the default command, and with a serial Julia REPL
+tab (`ensemble-app/bin/ensemble 0`). Each rank and the REPL showed a `julia>` prompt.
 
 ## Settings
 

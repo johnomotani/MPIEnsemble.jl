@@ -23,6 +23,7 @@ import ..RankEntry
 import ..PaneLayout
 import ..CombinedPanes
 import ..MpiLauncher
+import ..Resources
 import ..RankSpec: split_command, shell_join, parse_rank_spec
 using ..ReplSession: describe_exit, has_ended, is_started
 using ..MPIEnsemble: check_tall_rows, check_rank_count, check_startup_count, check_startup_command
@@ -33,8 +34,6 @@ using ..PaneModel: follow_row, select_start!, select_extend!, select_extend_star
     scroll_action, scroll_action!, scrollbar_state, user_scrolled!
 
 export run_single_repl
-
-const QML_MAIN = joinpath(@__DIR__, "qml", "Main.qml")
 
 const WINDOW_OPEN = Ref(false)
 
@@ -579,7 +578,7 @@ function run_single_repl(; startup_input::AbstractString = "", tall_rows = nothi
     register_functions!(win)
     WINDOW_OPEN[] = true
     try
-        QML.loadqml(QML_MAIN; tabModel = win.tab_rows, replModel = win.repl_panes, mpiTabs = win.mpi_tabs,
+        QML.loadqml(Resources.resource_path("qml", "Main.qml");tabModel = win.tab_rows, replModel = win.repl_panes, mpiTabs = win.mpi_tabs,
             windowProps = win.props, templateList = win.template_list,
             layoutTemplateList = win.layout_template_list, defaultTabList = win.default_tab_list)
         register_qml_teardown!()
@@ -2822,5 +2821,7 @@ function shutdown!(win::WindowState)
     isempty(failures) || throw(first(failures))
     return nothing
 end
+
+include("GuiWorkload.jl")
 
 end # module Gui

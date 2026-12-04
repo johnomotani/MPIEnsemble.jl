@@ -370,30 +370,30 @@ end
     end
 end
 
-@testset "python_executable leaves the environment as it was" begin
-    # Loading Python_jll changes the environment, so each run loads it in a new process, with PYTHONHOME set
-    # to a value and then unset.
+@testset "loading the package leaves PYTHONHOME as the process started it" begin
+    # Python_jll sets PYTHONHOME when it loads with the package, so each run starts a new process with PYTHONHOME
+    # set to a value, or unset, and checks it after loading.
     script = """
         using MPIEnsemble.MpiLauncher: python_executable
-        before = Dict(ENV)
         python = python_executable()
-        println("ENVCHECK ", isfile(python), " ", Dict(ENV) == before, " ", repr(get(ENV, "PYTHONHOME", "unset")))
+        println("ENVCHECK ", isfile(python), " ", repr(get(ENV, "PYTHONHOME", "unset")))
         """
     for value in ("/sentinel/home", nothing)
         out = withenv("PYTHONHOME" => value, "JULIA_LOAD_PATH" => nothing) do
             read(`$(Base.julia_cmd()) --project=$(Base.active_project()) --startup-file=no -e $script`, String)
         end
         expected = value === nothing ? "unset" : value
-        @test occursin("ENVCHECK true true $(repr(expected))", out)
+        @test occursin("ENVCHECK true $(repr(expected))", out)
     end
 end
 
 @testset "MpiLauncher does not look for python3 on PATH" begin
-    # PATH holds only sh and setsid, which launch needs. The ranks start with the Python from Python_jll.
+    # PATH holds only sh, setsid and julia, which launch and the default command need. The ranks start with the
+    # Python from Python_jll.
     mktempdir() do dir
         bin = joinpath(dir, "bin")
         mkdir(bin)
-        for tool in ("sh", "setsid")
+        for tool in ("sh", "setsid", "julia")
             symlink(Sys.which(tool), joinpath(bin, tool))
         end
         with_runtime() do
@@ -424,13 +424,13 @@ end
 @testset "MpiLauncher gives the command to each wrapper, and the PATH depends on it" begin
     with_runtime() do
         withenv("FAKE_WRAPPER_MODE" => "argv") do
-            # The default command: the wrapper gets no arguments, and the directory of this julia comes first on PATH.
+            # The default command: the wrapper gets no arguments, and the PATH is this process's as it is.
             job = launch(2, 24, 80; launcher = FAKE_LAUNCHER, timeout = 30, wrapper = FAKE_WRAPPER)
             try
                 for conn in job.ranks
                     arguments, path = argv_report(conn)
                     @test arguments == "[]\r\n"
-                    @test path == "PATH '" * Sys.BINDIR * ":" * ENV["PATH"] * "'\r\n"
+                    @test path == "PATH '" * ENV["PATH"] * "'\r\n"
                 end
             finally
                 shutdown!(job)
@@ -738,6 +738,27 @@ end
         @test env["KEEP"] == "1"
         @test launcher_environment(launcher_env, nothing, "/chosen/Project.toml")["JULIA_PROJECT"] ==
             "/chosen/Project.toml"
+    end
+end
+
+@testset "launcher_environment's LD_LIBRARY_PATH without one at start-up" begin
+    launcher_environment = MPIEnsemble.MpiLauncher.launcher_environment
+    startup = MPIEnsemble.MpiLauncher.STARTUP_LD_LIBRARY_PATH
+    saved = startup[]
+    try
+        launcher_env = ["LD_LIBRARY_PATH=/jll/lib:/jll/hwloc", "KEEP=1"]
+        startup[] = nothing
+        # The launcher's own value is kept, so that the MPI JLL's mpiexec finds its libraries.
+        @test launcher_environment(launcher_env, nothing, nothing)["LD_LIBRARY_PATH"] == "/jll/lib:/jll/hwloc"
+        # A copy of this process's environment is not used, so a value set after start-up is removed.
+        withenv("LD_LIBRARY_PATH" => "/qt/lib") do
+            @test !haskey(launcher_environment(nothing, nothing, nothing), "LD_LIBRARY_PATH")
+        end
+        # The start-up value takes precedence over the launcher's own.
+        startup[] = "/start/lib"
+        @test launcher_environment(launcher_env, nothing, nothing)["LD_LIBRARY_PATH"] == "/start/lib"
+    finally
+        startup[] = saved
     end
 end
 

@@ -18,6 +18,7 @@ include("OutputCompare.jl")
 include("CombinedStream.jl")
 include("PtyOutput.jl")
 include("Settings.jl")
+include("Resources.jl")
 include("MpiLauncher.jl")
 include("ReplSession.jl")
 include("PaneModel.jl")
@@ -26,18 +27,6 @@ include("TabSet.jl")
 include("CombinedPane.jl")
 include("RankEntry.jl")
 include("PaneLayout.jl")
-
-const GUI_FILE = joinpath(@__DIR__, "Gui.jl")
-
-# Include Gui.jl on first use and return the named function from it. Loading
-# MPIEnsemble does not load QML's Qt libraries, so the headless tests run
-# without a display. The binding is read with getfield so that it is not
-# compiled as a static reference to a module defined after this method.
-function gui_function(name::Symbol)
-    isdefined(@__MODULE__, :Gui) || Base.include(@__MODULE__, GUI_FILE)
-    gui = Base.invokelatest(getfield, @__MODULE__, :Gui)
-    return Base.invokelatest(getfield, gui, name)
-end
 
 # `tall_rows` must be `nothing` or a positive integer. Its value is returned unchanged.
 function check_tall_rows(tall_rows)
@@ -80,6 +69,19 @@ function check_startup_command(command, rank_count)
     return String[String(a) for a in command]
 end
 
+# Gui imports the functions above, so it is included after them. It is part of the package, so it is precompiled with
+# the rest. QML creates its Qt application when it loads, so loading this package needs a display, or
+# QT_QPA_PLATFORM=offscreen for headless use (see `Gui`).
+include("Gui.jl")
+
+using PrecompileTools: @compile_workload
+
+# Runs the window session of `Gui.workload!` when the package is precompiled, so that the methods it calls are in the
+# package image and do not compile at start-up. It opens a window and an MPI job, so precompiling needs a display.
+@compile_workload begin
+    Gui.workload!()
+end
+
 """
     run_single_repl(; tall_rows = nothing, rank_count = nothing, command = String[]) -> Nothing
 
@@ -87,15 +89,15 @@ Open the window and block until it is closed. `rank_count` sets the window's onl
 serial Julia REPL tab, a positive integer gives an MPI tab with that many ranks, and `nothing` (the default)
 gives no tab and a launch dialog asks for the first tab. `command` is the command that the start-up MPI tab's
 ranks run, as a vector of arguments with the executable first; empty (the default) runs the default command
-(see `MpiLauncher.launch`). A command needs a positive `rank_count`. See `Gui.run_single_repl`, which this loads
-on first use. Opening a window needs a display. Arguments are checked before the GUI code is loaded, so invalid
-ones are reported without a display.
+(see `MpiLauncher.launch`). A command needs a positive `rank_count`. See `Gui.run_single_repl`, which does the work.
+Opening a window needs a display. Arguments are checked before the window is opened, so invalid ones are reported
+without a display.
 """
 function run_single_repl(; tall_rows = nothing, rank_count = nothing, command = String[], kwargs...)
     tall = check_tall_rows(tall_rows)
     ranks = check_startup_count(rank_count)
     cmd = check_startup_command(command, ranks)
-    return Base.invokelatest(gui_function(:run_single_repl); tall_rows = tall, rank_count = ranks,
+    return Gui.run_single_repl(; tall_rows = tall, rank_count = ranks,
         command = cmd, kwargs...)
 end
 
@@ -122,7 +124,7 @@ The first argument, if any, is the rank count: `0` makes the window's only tab a
 a positive integer `N` makes it an MPI tab with `N` ranks. Every argument after the rank count is the command that
 each rank runs, with the executable first, as in `julia --project -m MPIEnsemble 4 julia --project -t2`. Each
 argument is taken as it is given, with no splitting. Without a command, the ranks run the default command, which is
-`julia -q` from the directory of the running Julia (see `MpiLauncher.launch`). A command given with the rank count
+`julia -q`, with `julia` found on the PATH (see `MpiLauncher.launch`). A command given with the rank count
 0, or without a rank count, is an error. Without an argument, the window has no tab until its launch dialog is
 answered: "Serial Julia REPL" opens a REPL tab, and "MPI with N ranks" opens an MPI tab, which runs the command
 typed in the dialog's command field, if any. Cancel closes the window. No MPI ranks are launched by this function
@@ -152,7 +154,7 @@ function main(args = ARGS)
         return 1
     end
     try
-        Base.invokelatest(gui_function(:run_single_repl); tall_rows, rank_count = nranks, command)
+        Gui.run_single_repl(; tall_rows, rank_count = nranks, command)
     catch err
         err isa Settings.SettingsError || rethrow()
         println(stderr, "MPIEnsemble: ", err.msg)

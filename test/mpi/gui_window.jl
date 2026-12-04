@@ -7,9 +7,7 @@ using MPIEnsemble
 
 const LAUNCHER, WRAPPER = ARGS
 
-# Loading the GUI code is part of the first call to a GUI function (see MPIEnsemble.gui_function).
-MPIEnsemble.gui_function(:WINDOW_OPEN)
-const G = Base.invokelatest(getfield, MPIEnsemble, :Gui)
+const G = MPIEnsemble.Gui
 
 win = G.WindowState("", nothing, 3; launch_options = (launcher = Cmd(["sh", LAUNCHER]), wrapper = WRAPPER, timeout = 60))
 G.reload_shortcuts!(win)
@@ -19,7 +17,7 @@ G.reload_layout_templates!(win)
 G.register_functions!(win)
 G.WINDOW_OPEN[] = true
 try
-    G.QML.loadqml(G.QML_MAIN; tabModel = win.tab_rows, replModel = win.repl_panes, mpiTabs = win.mpi_tabs,
+    G.QML.loadqml(MPIEnsemble.Resources.resource_path("qml", "Main.qml");tabModel = win.tab_rows, replModel = win.repl_panes, mpiTabs = win.mpi_tabs,
         windowProps = win.props, templateList = win.template_list, layoutTemplateList = win.layout_template_list,
         defaultTabList = win.default_tab_list)
     G.register_qml_teardown!()

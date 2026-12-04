@@ -2,11 +2,7 @@
 # results of its open and OK calls. The dialog itself is QML and is not run here. Every settings file and project is in
 # a temporary directory.
 
-# Loading QML creates a QGuiApplication, which needs a Qt platform plugin; the offscreen one needs no display.
-withenv("QT_QPA_PLATFORM" => "offscreen") do
-    MPIEnsemble.gui_function(:run_single_repl)
-end
-const SD_GUI = Base.invokelatest(getfield, MPIEnsemble, :Gui)
+const SD_GUI = MPIEnsemble.Gui
 
 # Locations with the global file in a new temporary root, and a local project in the root's `project` directory when
 # `with_project`. Returns the locations and the root.

@@ -63,9 +63,9 @@ with two threads each:
 ensemble 4 /opt/julia/bin/julia --project -t2
 ```
 
-Without a command, each rank runs the default command, `julia -q`, from the directory of the running Julia.
-An explicit command replaces the default entirely: `-q` is not added to it, and the directory of the running
-Julia is not put first on the PATH. With `4 julia --project -t1`, each rank runs `julia --project -t1` from the PATH.
+Without a command, each rank runs the default command, `julia -q`, with `julia` found on the PATH.
+An explicit command replaces the default entirely: `-q` is not added to it. With `4 julia --project -t1`, each rank runs
+`julia --project -t1` from the PATH.
 
 The ranks get the `JULIA_LOAD_PATH` of the process that started them, except the entries that the Pkg app
 shim adds for `ensemble`; if nothing is left, the ranks have none, and Julia's default applies. A `--project`
@@ -256,6 +256,29 @@ output. Window resizes change only the columns, unless the pane is taller than t
 effect is that the REPL's `displaysize` reports the tall row count instead of the pane height, so
 output is not truncated to the pane height, and programs that use the terminal height see the tall
 count. An invalid value, such as `0` or `abc`, is an error when the window is opened.
+
+## Compiled app
+
+The app can also be compiled with [JuliaC](https://github.com/JuliaLang/JuliaC.jl), which avoids most of the start-up
+time. From the root of this project, run:
+
+```
+sh scripts/build_app.sh
+```
+
+The script creates the directory `build/` in the project. It installs JuliaC in `build/juliac-env`, which is a Julia
+environment of its own, and builds the app into `build/`. The executable is `build/ensemble`. It is a symbolic link to
+`build/bin/ensemble`, so keep the link and the rest of `build/` together. The build takes a few minutes.
+
+If `build/` already exists, the script asks whether to overwrite the existing executable. A `y` answer removes
+everything in `build/` except `build/juliac-env`, and updates JuliaC in that environment to the latest versions before
+the build. Any other answer stops the script, and `build/` is not changed.
+
+The app runs `julia` found on `PATH` for its ranks and its serial Julia REPL tab, and the bundle does not include
+one, so a `julia` must be on `PATH` when the app runs.
+
+On a display, the compiled app was run with a 2-rank MPI tab using the default command, and with a serial Julia REPL
+tab (`build/ensemble 0`). Each rank and the REPL showed a `julia>` prompt.
 
 ## Settings
 

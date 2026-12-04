@@ -2,11 +2,7 @@
 # count, or a cancel. The dialog itself is QML and is not run here. The MPI tab is started by the fake launcher
 # (test/mpi/fake_mpiexec.sh) with the fake wrapper, so no julia runs in a rank.
 
-# Loading QML creates a QGuiApplication, which needs a Qt platform plugin; the offscreen one needs no display.
-withenv("QT_QPA_PLATFORM" => "offscreen") do
-    MPIEnsemble.gui_function(:run_single_repl)
-end
-const LD_GUI = Base.invokelatest(getfield, MPIEnsemble, :Gui)
+const LD_GUI = MPIEnsemble.Gui
 
 const LD_FAKE_LAUNCHER = Cmd(["sh", joinpath(@__DIR__, "mpi", "fake_mpiexec.sh")])
 const LD_FAKE_WRAPPER = joinpath(@__DIR__, "mpi", "fake_wrapper.py")

@@ -1,10 +1,6 @@
 # The rank count from the command line or the launch dialog, as recorded in the window state. The state is
-# built without opening a window. Loading the Gui module needs a Qt platform plugin, so the offscreen one
-# is used, and no window is shown.
-withenv("QT_QPA_PLATFORM" => "offscreen") do
-    MPIEnsemble.gui_function(:run_single_repl)
-end
-const RC_GUI = Base.invokelatest(getfield, MPIEnsemble, :Gui)
+# built without opening a window.
+const RC_GUI = MPIEnsemble.Gui
 @testset "rank count: an argument is recorded and no dialog is asked for" begin
     win = RC_GUI.WindowState("", nothing, 3)
     @test win.rank_count == 3

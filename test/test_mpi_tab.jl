@@ -5,12 +5,7 @@
 # with FAKE_WRAPPER_MODE, which applies to every rank, or to one rank as MODE@RANK. These tests need sh and
 # setsid, and no display; the wrapper runs with the Python from Python_jll.
 
-# Loading QML creates a QGuiApplication, which needs a Qt platform plugin; the offscreen one does not need
-# a display (see test_repl_pane.jl).
-withenv("QT_QPA_PLATFORM" => "offscreen") do
-    MPIEnsemble.gui_function(:run_single_repl)
-end
-const MT_GUI = Base.invokelatest(getfield, MPIEnsemble, :Gui)
+const MT_GUI = MPIEnsemble.Gui
 const MT_VT = MPIEnsemble.VTParse
 const MT_LL = MPIEnsemble.LineLog
 const MT_ReplSession = MPIEnsemble.ReplSession
@@ -2258,15 +2253,17 @@ end
     mt_with(mode = "argv") do
         win = MT_GUI.WindowState("", nothing, nothing; launch_options = MT_OPTIONS)
         try
-            first = MT_GUI.open_mpi_tab!(win, 2, ["julia", "-t2"])
+            mpi_tab = MT_GUI.open_mpi_tab!(win, 2, ["julia", "-t2"])
             second = MT_GUI.open_mpi_tab!(win, 1)
-            @test first.state.command == ["julia", "-t2"]
+            @test mpi_tab.state.command == ["julia", "-t2"]
             @test second.state.command == String[]
             @test second.state.props["command"] == "julia -q (default)"
-            mt_run_until(() -> first.state.status !== :starting && second.state.status !== :starting, win)
-            foreach(v -> MT_GUI.pane_sized!(v, 800, 400, 8, 16), vcat(first.state.views, second.state.views))
-            mt_run_until(() -> all(occursin(mt_argv_text(["julia", "-t2"]), mt_text(v)) for v in first.state.views), win)
-            mt_run_until(() -> occursin("PATH '" * Sys.BINDIR, mt_text(only(second.state.views))), win)
+            mt_run_until(() -> mpi_tab.state.status !== :starting && second.state.status !== :starting, win)
+            foreach(v -> MT_GUI.pane_sized!(v, 800, 400, 8, 16), vcat(mpi_tab.state.views, second.state.views))
+            mt_run_until(() -> all(occursin(mt_argv_text(["julia", "-t2"]), mt_text(v)) for v in mpi_tab.state.views), win)
+            # The pane wraps long lines, so the first entry of the PATH is checked rather than all of it.
+            first_entry = first(split(ENV["PATH"], ':'))
+            mt_run_until(() -> occursin("PATH '" * first_entry, mt_text(only(second.state.views))), win)
             # The default command's rank gets no arguments, and no -t2 from the other tab.
             @test occursin("[]", mt_text(only(second.state.views)))
             @test !occursin("-t2", mt_text(only(second.state.views)))

@@ -202,7 +202,7 @@ end
             LD_GUI.launch_mpi!(win, 1, "  \t ")
             mpi = win.tabs.tabs[2].state
             @test mpi.command == String[]
-            @test mpi.props["command"] == "julia -q (default)"
+            @test mpi.props["command"] == "julia (default)"
             @test win.props["lastCommand"] == ""
             ld_run_until(() -> mpi.status !== :starting, win)
             ld_size!(mpi)

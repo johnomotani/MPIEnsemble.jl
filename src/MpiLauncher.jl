@@ -868,7 +868,7 @@ TERM=xterm-256color. Their JULIA_LOAD_PATH is this process's, with the entries o
 `rank_load_path`); it is not set when nothing is left. Their JULIA_PROJECT is the project that the local settings
 choose for the current directory (see `rank_project`); it is not set when there is none, so Julia's default applies.
 A `--project` given in `command` overrides JULIA_PROJECT, as in any Julia process. An empty `command`, the default,
-runs `julia -q`, with `julia` found on the PATH of this process.
+runs `julia` as found on the PATH of this process.
 `timeout` is the number of seconds allowed for all the ranks to connect.
 
 Throws an error, after stopping the launcher, if the launcher is not found, exits before all ranks connect,

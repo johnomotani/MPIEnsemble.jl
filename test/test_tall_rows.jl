@@ -142,23 +142,23 @@ end
 
     try
         wait_until(() -> any(l -> occursin("julia>", l), TALL_VT.screen_lines(term)), "the prompt")
-        @test cursor_row() == 1
+        @test cursor_row() == 10
         send("begin\n")
-        wait_until(() -> cursor_row() == 2, "the second line of input")
+        wait_until(() -> cursor_row() == 11, "the second line of input")
         for i in 1:8
             send("x$i = $i\n")
-            wait_until(() -> cursor_row() == i + 2, "line $(i + 2) of input")
+            wait_until(() -> cursor_row() == i + 11, "line $(i + 2) of input")
         end
         send("end")
-        wait_until(() -> strip(TALL_VT.screen_lines(term)[10]) == "end", "end on line 10")
+        wait_until(() -> strip(TALL_VT.screen_lines(term)[19]) == "end", "end on line 10")
         @test length(log) == 0
         for k in 1:9
             send("\e[A")
-            wait_until(() -> cursor_row() == 10 - k, "the cursor on line $(10 - k)")
+            wait_until(() -> cursor_row() == 19 - k, "the cursor on line $(10 - k)")
         end
         send("ZZ")
-        wait_until(() -> occursin("ZZ", TALL_VT.screen_lines(term)[1]), "the edit on line 1")
-        @test occursin("ZZ", TALL_VT.screen_lines(term)[1])
+        wait_until(() -> occursin("ZZ", TALL_VT.screen_lines(term)[10]), "the edit on line 1")
+        @test occursin("ZZ", TALL_VT.screen_lines(term)[10])
         @test length(log) == 0
         @test TALL_VT.counters(term).rewrites == 0
         slot = TALL_PM.follow_row(pane)

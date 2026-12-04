@@ -2257,7 +2257,7 @@ end
             second = MT_GUI.open_mpi_tab!(win, 1)
             @test mpi_tab.state.command == ["julia", "-t2"]
             @test second.state.command == String[]
-            @test second.state.props["command"] == "julia -q (default)"
+            @test second.state.props["command"] == "julia (default)"
             mt_run_until(() -> mpi_tab.state.status !== :starting && second.state.status !== :starting, win)
             foreach(v -> MT_GUI.pane_sized!(v, 800, 400, 8, 16), vcat(mpi_tab.state.views, second.state.views))
             mt_run_until(() -> all(occursin(mt_argv_text(["julia", "-t2"]), mt_text(v)) for v in mpi_tab.state.views), win)

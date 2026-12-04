@@ -201,7 +201,7 @@ Controls.Dialog {
         }
 
         // The command that each rank runs, split into arguments by Julia (see RankSpec.split_command). Empty
-        // means the default command, julia -q, from the directory of the running Julia.
+        // means the default command, julia, from the directory of the running Julia.
         Text {
             text: "Command (optional)"
             color: "#c0caf5"
@@ -213,7 +213,7 @@ Controls.Dialog {
             width: parent.width
             height: Math.round(30 * windowProps.fontScale)
             enabled: mpiRadio.checked
-            placeholderText: "empty: julia -q"
+            placeholderText: "empty: julia"
             placeholderTextColor: "#565f89"
             color: "#c0caf5"
             selectionColor: "#3d59a1"

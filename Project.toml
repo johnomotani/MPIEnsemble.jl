@@ -1,6 +1,6 @@
 name = "MPIEnsemble"
 uuid = "842cab18-bf0f-4590-b351-c56cac5de6ce"
-version = "0.1.0-DEV"
+version = "0.1.0"
 authors = ["John Omotani <john.omotani@ukaea.uk>"]
 
 [deps]

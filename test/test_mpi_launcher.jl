@@ -741,6 +741,27 @@ end
     end
 end
 
+@testset "launcher_environment's LD_LIBRARY_PATH without one at start-up" begin
+    launcher_environment = MPIEnsemble.MpiLauncher.launcher_environment
+    startup = MPIEnsemble.MpiLauncher.STARTUP_LD_LIBRARY_PATH
+    saved = startup[]
+    try
+        launcher_env = ["LD_LIBRARY_PATH=/jll/lib:/jll/hwloc", "KEEP=1"]
+        startup[] = nothing
+        # The launcher's own value is kept, so that the MPI JLL's mpiexec finds its libraries.
+        @test launcher_environment(launcher_env, nothing, nothing)["LD_LIBRARY_PATH"] == "/jll/lib:/jll/hwloc"
+        # A copy of this process's environment is not used, so a value set after start-up is removed.
+        withenv("LD_LIBRARY_PATH" => "/qt/lib") do
+            @test !haskey(launcher_environment(nothing, nothing, nothing), "LD_LIBRARY_PATH")
+        end
+        # The start-up value takes precedence over the launcher's own.
+        startup[] = "/start/lib"
+        @test launcher_environment(launcher_env, nothing, nothing)["LD_LIBRARY_PATH"] == "/start/lib"
+    finally
+        startup[] = saved
+    end
+end
+
 # The first DATA frame of a rank whose wrapper runs in the fake wrapper's project mode: its JULIA_PROJECT.
 function project_report(conn::RankConnection)
     frame = take_frame!(conn)

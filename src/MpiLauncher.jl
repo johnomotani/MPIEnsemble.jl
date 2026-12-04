@@ -819,9 +819,10 @@ function project_mpiexec(project::Union{Nothing, AbstractString}, load_path::Uni
 end
 
 # The environment that the launcher and so the ranks inherit: the launcher's own environment if it has one,
-# otherwise this process's, with LD_LIBRARY_PATH as it was when this package was loaded. JULIA_LOAD_PATH is set to
-# `load_path`, or removed when `load_path` is `nothing`, and JULIA_PROJECT is set to `project`, or removed when
-# `project` is `nothing`.
+# otherwise this process's. LD_LIBRARY_PATH is as it was when this package was loaded if that was set. Otherwise
+# it is the launcher's own value, which the MPI JLL's mpiexec sets to find its libraries, or removed when the
+# launcher has no environment of its own. JULIA_LOAD_PATH is set to `load_path`, or removed when `load_path` is
+# `nothing`, and JULIA_PROJECT is set to `project`, or removed when `project` is `nothing`.
 function launcher_environment(launcher_env, load_path::Union{Nothing, AbstractString},
         project::Union{Nothing, AbstractString})
     env = if launcher_env === nothing
@@ -833,11 +834,14 @@ function launcher_environment(launcher_env, load_path::Union{Nothing, AbstractSt
     end
     # The launcher's environment can carry a LD_LIBRARY_PATH that a JLL set when it loaded (the MPI JLL's mpiexec
     # command does so in a compiled app). The launcher and the ranks use the one from the start of the process.
+    # Without one at start-up, the MPI JLL's mpiexec still needs the directories that its command adds, such as
+    # the Hwloc_jll library, so its own value is kept. A copy of this process's environment is not used for that:
+    # it can hold directories that Qt added after the package loaded.
     startup = STARTUP_LD_LIBRARY_PATH[]
-    if startup === nothing
-        delete!(env, "LD_LIBRARY_PATH")
-    else
+    if startup !== nothing
         env["LD_LIBRARY_PATH"] = startup
+    elseif launcher_env === nothing
+        delete!(env, "LD_LIBRARY_PATH")
     end
     delete!(env, "JULIA_LOAD_PATH")
     load_path === nothing || (env["JULIA_LOAD_PATH"] = String(load_path))

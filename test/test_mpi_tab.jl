@@ -45,17 +45,22 @@ mt_text(view) = join(vcat([e.text for e in MT_LL.window(view.session.log, 1:leng
     [rstrip(l) for l in MT_VT.screen_lines(view.session.repl.term)]), "\n")
 
 # Processes of the fake launcher and of the fake wrappers, found by their command lines. The check covers
-# all of them, not only the ones that a test started, so it needs no other fake job to be running.
+# all of them, not only the ones that a test started, so it needs no other fake job to be running. A process
+# matches only when its program is a shell or Python and one of its arguments is a fake script by file name,
+# so that an editor or other program that has these files open is not counted.
 function mt_fake_processes()
     found = Int[]
     for entry in readdir("/proc")
         all(isdigit, entry) || continue
-        cmdline = try
-            read("/proc/$entry/cmdline", String)
+        argv = try
+            split(read("/proc/$entry/cmdline", String), '\0'; keepempty = false)
         catch
             continue
         end
-        (occursin("fake_wrapper.py", cmdline) || occursin("fake_mpiexec.sh", cmdline)) && push!(found, parse(Int, entry))
+        isempty(argv) && continue
+        program = basename(first(argv))
+        (startswith(program, "python") || program in ("sh", "dash", "bash")) || continue
+        any(arg -> basename(arg) in ("fake_wrapper.py", "fake_mpiexec.sh"), argv) && push!(found, parse(Int, entry))
     end
     return found
 end

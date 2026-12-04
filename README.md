@@ -9,6 +9,9 @@ excellent [tmpi](https://github.com/Azrael3000/tmpi) which inspired this app.
 Can run multiple serial or MPI jobs in different tabs. MPI jobs can show the terminal
 corresponding to each rank separately or condensed in various ways.
 
+_[This package was mostly coded by AI agents (Claude Code), tested and reviewed by a
+human.]_
+
 ## Installation
 
 Install the package as an app, which creates an executable called `ensemble` in

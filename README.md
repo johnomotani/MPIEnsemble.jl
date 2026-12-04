@@ -260,27 +260,25 @@ count. An invalid value, such as `0` or `abc`, is an error when the window is op
 ## Compiled app
 
 The app can also be compiled with [JuliaC](https://github.com/JuliaLang/JuliaC.jl), which avoids most of the start-up
-time. Install JuliaC in an environment of its own, not in the environment of MPIEnsemble:
+time. From the root of this project, run:
 
 ```
-julia --project=/path/to/juliac-env -e 'using Pkg; Pkg.add("JuliaC")'
+sh scripts/build_app.sh
 ```
 
-Build the app into a bundle directory, then copy the QML files and the wrapper script into the bundle, because the
-compiled app reads them from `share/MPIEnsemble` in the bundle:
+The script creates the directory `build/` in the project. It installs JuliaC in `build/juliac-env`, which is a Julia
+environment of its own, and builds the app into `build/`. The executable is `build/ensemble`. It is a symbolic link to
+`build/bin/ensemble`, so keep the link and the rest of `build/` together. The build takes a few minutes.
 
-```
-julia --project=/path/to/juliac-env -e 'using JuliaC; JuliaC.main(ARGS)' -- --output-exe ensemble \
-    --bundle ensemble-app /path/to/MPIEnsemble.jl
-mkdir -p ensemble-app/share/MPIEnsemble
-cp -r /path/to/MPIEnsemble.jl/src/qml /path/to/MPIEnsemble.jl/src/wrapper ensemble-app/share/MPIEnsemble/
-```
+If `build/` already exists, the script asks whether to overwrite the existing executable. A `y` answer removes
+everything in `build/` except `build/juliac-env`, and updates JuliaC in that environment to the latest versions before
+the build. Any other answer stops the script, and `build/` is not changed.
 
-The build takes a few minutes. The ranks and the serial Julia REPL tab run `julia` found on `PATH`, so a `julia` must be
-on `PATH` when the app runs; the bundle does not include one.
+The app runs `julia` found on `PATH` for its ranks and its serial Julia REPL tab, and the bundle does not include
+one, so a `julia` must be on `PATH` when the app runs.
 
 On a display, the compiled app was run with a 2-rank MPI tab using the default command, and with a serial Julia REPL
-tab (`ensemble-app/bin/ensemble 0`). Each rank and the REPL showed a `julia>` prompt.
+tab (`build/ensemble 0`). Each rank and the REPL showed a `julia>` prompt.
 
 ## Settings
 

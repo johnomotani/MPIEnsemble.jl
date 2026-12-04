@@ -2822,4 +2822,6 @@ function shutdown!(win::WindowState)
     return nothing
 end
 
+include("GuiWorkload.jl")
+
 end # module Gui

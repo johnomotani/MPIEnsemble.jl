@@ -18,6 +18,10 @@ jobs:
     name: Julia ${{ matrix.version }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # The runner has no display. Precompiling the package opens a window, so Qt must use the offscreen platform
+    # before Julia starts; the tests cannot set it in time.
+    env:
+      QT_QPA_PLATFORM: offscreen
     strategy:
       fail-fast: false
       matrix:

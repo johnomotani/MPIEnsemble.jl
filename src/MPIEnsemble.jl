@@ -74,6 +74,14 @@ end
 # QT_QPA_PLATFORM=offscreen for headless use (see `Gui`).
 include("Gui.jl")
 
+using PrecompileTools: @compile_workload
+
+# Runs the window session of `Gui.workload!` when the package is precompiled, so that the methods it calls are in the
+# package image and do not compile at start-up. It opens a window and an MPI job, so precompiling needs a display.
+@compile_workload begin
+    Gui.workload!()
+end
+
 """
     run_single_repl(; tall_rows = nothing, rank_count = nothing, command = String[]) -> Nothing
 

@@ -21,6 +21,10 @@ function workload_wait!(win::WindowState, done::Function, what::AbstractString)
 end
 
 function workload!()
+    if Sys.islinux() && !any(key -> !isempty(get(ENV, key, "")), ("DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM"))
+        println(stderr, "MPIEnsemble: no display: set DISPLAY (X11) or WAYLAND_DISPLAY (Wayland) to open the window")
+        return false
+    end
     WINDOW_OPEN[] && error("the MPIEnsemble window is already open in this process")
     win = WindowState("", nothing, WORKLOAD_RANKS)
     reload_shortcuts!(win)
@@ -65,7 +69,7 @@ function workload!()
         # registered again by the first window of each session, so the flag must not be kept set.
         QML_TEARDOWN_REGISTERED[] = false
     end
-    return nothing
+    return true
 end
 
 # The id of the only MPI tab of `win`, for the calls that take a tab id.

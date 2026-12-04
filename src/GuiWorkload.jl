@@ -25,6 +25,10 @@ function workload!()
         println(stderr, "MPIEnsemble: no display: set DISPLAY (X11) or WAYLAND_DISPLAY (Wayland) to open the window")
         return false
     end
+    if Sys.islinux() && isempty(get(ENV, "XDG_RUNTIME_DIR", ""))
+        println(stderr, "MPIEnsemble: no XDG_RUNTIME_DIR: set explicitly or MPI will error")
+        return false
+    end
     WINDOW_OPEN[] && error("the MPIEnsemble window is already open in this process")
     win = WindowState("", nothing, WORKLOAD_RANKS)
     reload_shortcuts!(win)

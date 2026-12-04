@@ -1,5 +1,11 @@
 using Test
 using TOML
+
+# Loading MPIEnsemble creates Qt's application object, which needs a platform plugin. Without a display, the
+# offscreen plugin is used, so that the tests run headless. Set before MPIEnsemble is loaded.
+if !any(key -> haskey(ENV, key), ("DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM"))
+    ENV["QT_QPA_PLATFORM"] = "offscreen"
+end
 using MPIEnsemble
 
 @testset "MPIEnsemble" begin

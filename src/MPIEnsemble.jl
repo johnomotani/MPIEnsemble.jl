@@ -27,18 +27,6 @@ include("CombinedPane.jl")
 include("RankEntry.jl")
 include("PaneLayout.jl")
 
-const GUI_FILE = joinpath(@__DIR__, "Gui.jl")
-
-# Include Gui.jl on first use and return the named function from it. Loading
-# MPIEnsemble does not load QML's Qt libraries, so the headless tests run
-# without a display. The binding is read with getfield so that it is not
-# compiled as a static reference to a module defined after this method.
-function gui_function(name::Symbol)
-    isdefined(@__MODULE__, :Gui) || Base.include(@__MODULE__, GUI_FILE)
-    gui = Base.invokelatest(getfield, @__MODULE__, :Gui)
-    return Base.invokelatest(getfield, gui, name)
-end
-
 # `tall_rows` must be `nothing` or a positive integer. Its value is returned unchanged.
 function check_tall_rows(tall_rows)
     tall_rows === nothing && return nothing
@@ -80,6 +68,11 @@ function check_startup_command(command, rank_count)
     return String[String(a) for a in command]
 end
 
+# Gui imports the functions above, so it is included after them. It is part of the package, so it is precompiled with
+# the rest. QML creates its Qt application when it loads, so loading this package needs a display, or
+# QT_QPA_PLATFORM=offscreen for headless use (see `Gui`).
+include("Gui.jl")
+
 """
     run_single_repl(; tall_rows = nothing, rank_count = nothing, command = String[]) -> Nothing
 
@@ -87,15 +80,15 @@ Open the window and block until it is closed. `rank_count` sets the window's onl
 serial Julia REPL tab, a positive integer gives an MPI tab with that many ranks, and `nothing` (the default)
 gives no tab and a launch dialog asks for the first tab. `command` is the command that the start-up MPI tab's
 ranks run, as a vector of arguments with the executable first; empty (the default) runs the default command
-(see `MpiLauncher.launch`). A command needs a positive `rank_count`. See `Gui.run_single_repl`, which this loads
-on first use. Opening a window needs a display. Arguments are checked before the GUI code is loaded, so invalid
-ones are reported without a display.
+(see `MpiLauncher.launch`). A command needs a positive `rank_count`. See `Gui.run_single_repl`, which does the work.
+Opening a window needs a display. Arguments are checked before the window is opened, so invalid ones are reported
+without a display.
 """
 function run_single_repl(; tall_rows = nothing, rank_count = nothing, command = String[], kwargs...)
     tall = check_tall_rows(tall_rows)
     ranks = check_startup_count(rank_count)
     cmd = check_startup_command(command, ranks)
-    return Base.invokelatest(gui_function(:run_single_repl); tall_rows = tall, rank_count = ranks,
+    return Gui.run_single_repl(; tall_rows = tall, rank_count = ranks,
         command = cmd, kwargs...)
 end
 
@@ -152,7 +145,7 @@ function main(args = ARGS)
         return 1
     end
     try
-        Base.invokelatest(gui_function(:run_single_repl); tall_rows, rank_count = nranks, command)
+        Gui.run_single_repl(; tall_rows, rank_count = nranks, command)
     catch err
         err isa Settings.SettingsError || rethrow()
         println(stderr, "MPIEnsemble: ", err.msg)

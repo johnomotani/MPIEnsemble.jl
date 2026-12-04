@@ -5,12 +5,7 @@
 # with FAKE_WRAPPER_MODE, which applies to every rank, or to one rank as MODE@RANK. These tests need sh and
 # setsid, and no display; the wrapper runs with the Python from Python_jll.
 
-# Loading QML creates a QGuiApplication, which needs a Qt platform plugin; the offscreen one does not need
-# a display (see test_repl_pane.jl).
-withenv("QT_QPA_PLATFORM" => "offscreen") do
-    MPIEnsemble.gui_function(:run_single_repl)
-end
-const MT_GUI = Base.invokelatest(getfield, MPIEnsemble, :Gui)
+const MT_GUI = MPIEnsemble.Gui
 const MT_VT = MPIEnsemble.VTParse
 const MT_LL = MPIEnsemble.LineLog
 const MT_ReplSession = MPIEnsemble.ReplSession

@@ -7,9 +7,7 @@ using MPIEnsemble
 
 const LAUNCHER, WRAPPER = ARGS
 
-# Loading the GUI code is part of the first call to a GUI function (see MPIEnsemble.gui_function).
-MPIEnsemble.gui_function(:WINDOW_OPEN)
-const G = Base.invokelatest(getfield, MPIEnsemble, :Gui)
+const G = MPIEnsemble.Gui
 
 win = G.WindowState("", nothing, 3; launch_options = (launcher = Cmd(["sh", LAUNCHER]), wrapper = WRAPPER, timeout = 60))
 G.reload_shortcuts!(win)

@@ -1,6 +1,6 @@
 @testset "GUI files" begin
-    # Gui.jl is not loaded by the package, so no QML or Qt initialisation is needed.
-    @test !isdefined(MPIEnsemble, :Gui)
+    # Gui.jl is part of the package, so the Gui module is loaded with it.
+    @test isdefined(MPIEnsemble, :Gui)
     for qml_dir in (joinpath(pkgdir(MPIEnsemble), "src", "qml"),
                     joinpath(dirname(pathof(MPIEnsemble)), "qml"))
         @test isfile(joinpath(qml_dir, "Main.qml"))
@@ -15,7 +15,7 @@ end
     # the window does. The serial tab is included, because its pane bindings read the property maps too.
     script = """
     using MPIEnsemble
-    stop = MPIEnsemble.gui_function(:WINDOW_OPEN)
+    stop = MPIEnsemble.Gui.WINDOW_OPEN
     Timer(t -> (stop[] = false), 3)
     MPIEnsemble.run_single_repl(; rank_count = 0)
     println("window returned")

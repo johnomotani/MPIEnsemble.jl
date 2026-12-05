@@ -33,6 +33,21 @@ case to start a session, replace `ensemble <args...>` with
 julia --project -m MPIEnsemble <args...>
 ```
 
+### Using to run non-Julia MPI programs
+
+If you want to run non-Julia MPI programs with `ensemble`, you will probably not be
+working under a Julia project. Use MPIPreferences in your global Julia environment to
+select the appropriate MPI library and `mpiexec`. For example to use the system-installed
+MPI:
+```julia
+using Pkg
+Pkg.add("MPIPreferences")
+using MPIPreferences
+MPIPreferences.use_system_binary()
+```
+for other options see the documentation for [`MPIPreferences.use_system_binary()`](https://juliaparallel.org/MPI.jl/stable/reference/mpipreferences/#MPIPreferences.use_system_binary).
+Running non-Julia MPI programs will probably work, but note that it has not been
+extensively tested.
 
 ### Compiled app
 

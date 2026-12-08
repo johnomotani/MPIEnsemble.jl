@@ -176,3 +176,27 @@ MPIENSEMBLE_TALL_PTY_ROWS=200 ensemble
 Some Julia programs display full-screen terminal output. When `MPIENSEMBLE_TALL_PTY_ROWS`
 is set, in MPIEnsemble, the output from these programs may extend above the top of the
 pane. Unsetting `MPIENSEMBLE_TALL_PTY_ROWS` might help in this case.
+
+# Developer guidelines
+
+This package is developed using AI agents with the help of
+[beads](https://github.com/gastownhall/beads). Suggested workflow: use a fairly powerful
+agent (e.g. Claude Sonnet) to create an 'epic' for development of a new feature, broken
+down into a series of 'beads' (for manageable sub-tasks within the 'epic'); for each of
+the 'beads' start a new cheap agent (e.g.  Claude Haiku) and ask it to work on the next
+bead (start a new agent for each bead to avoid the context window becoming too full);
+close each bead (or ask the agent to), and then the epic, once you are happy with them.
+It might be more efficient (in agent tokens) to create PRs and write their descriptions
+yourself. AI-written PR descriptions are acceptable, but please review them yourself and
+edit for conciseness and clarity if necessary. AI-written commit messages are fine, and
+need not be checked carefully. **Documentation (i.e. this README.md) should be written by
+humans, not AI, and changes must be reviewed carefully before merging.**
+
+It is useful to give the agents access to Github, especially to be able to push/pull
+beads. This can be done by letting the agents use your ssh key, but that risks giving the
+agent access to all repositories you have access to. It is recommended instead to set up a
+[fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#fine-grained-personal-access-tokens),
+which can be set up to allow access only to a specific repository, and let the agent use
+that. Fine grained personal access tokens can be set up from the settings page here:
+https://github.com/settings/credentials. (Remember to set a reasonably long, or infinite,
+expiry date on the token for convenience!)
